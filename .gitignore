@@ -1,6 +1,8 @@
 # ---- Secrets & credentials ----
+# Ignore local env files at every depth, but keep non-secret templates.
 .env
 .env.*
+!.env.example
 *.pem
 *.key
 credentials.json
