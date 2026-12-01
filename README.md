@@ -5,10 +5,9 @@ interface for verifying professional licenses against official licensing
 websites.
 
 > **Prototype.** The UI shows **simulated sample data** for design review.
-> Phase 2 adds a minimal Python backend foundation — static serving,
-> configuration and a health endpoint — but there is still **no live website
-> verification**, no Excel parsing and no provider integration. The app opens
-> in a clean, genuine empty state.
+> Phase 3 adds a provider-neutral backend diagnostic with a Browserless
+> adapter. There is still **no live license verification**, no Excel parsing
+> and no frontend API wiring. The app opens in a clean empty state.
 
 Although the initial POC references healthcare licensing sources, the
 application is **profession-neutral**: it verifies any professional license,
@@ -20,28 +19,51 @@ returned by a source — they are not UI labels.
 
 - **Frontend:** HTML5, CSS3, Vanilla JavaScript only. No frameworks, no
   bundlers, no Tailwind, no Node/npm, no TypeScript, no build step.
-- **Backend (Phase 2):** Python 3.11+, FastAPI, Uvicorn, python-dotenv.
-  Serves the frontend and exposes a health endpoint only.
+- **Backend:** Python 3.11+, FastAPI, Uvicorn, python-dotenv.
+- **Browserless method:** the `cdp` method uses Playwright's async API over
+  the documented Browserless CDP WebSocket endpoint. No local browser
+  binaries are needed for a remote connection.
+- **Tests:** Python `unittest` plus FastAPI's `TestClient` (test-only `httpx2`).
 
 ## Project structure
 
 ```
 license-verification/
 ├── frontend/
-│   ├── index.html      # app shell / markup
-│   ├── style.css       # design system, light + dark themes, responsive
-│   └── script.js       # UI behavior + clearly-marked simulated data
+│   ├── index.html                  # app shell / markup (unchanged)
+│   ├── style.css                   # design system / themes (unchanged)
+│   └── script.js                   # UI behavior + simulated data (unchanged)
 ├── backend/
 │   ├── __init__.py
-│   ├── main.py         # FastAPI app, health route, static serving
-│   ├── config.py       # explicit, file-relative environment loading
-│   └── .env.example    # non-secret template (BROWSER_PROVIDER)
+│   ├── main.py                     # FastAPI app, health, Connection Test API, static serving
+│   ├── config.py                   # common config; provider-name validation
+│   ├── .env.example                # non-secret common template
+│   └── providers/
+│       ├── __init__.py
+│       ├── contract.py             # provider-neutral contract and result types
+│       ├── selector.py             # explicit selection, lazy vendor import
+│       └── browserless/
+│           ├── __init__.py
+│           ├── adapter.py          # implements the outer provider contract
+│           ├── config.py           # shared Browserless settings/validation
+│           ├── contract.py         # internal method interface/result
+│           ├── selector.py         # explicit method selection, lazy import
+│           ├── cdp/
+│           │   ├── __init__.py
+│           │   └── client.py       # Playwright over CDP + session cleanup
+│           └── .env.example        # non-secret Browserless template
+├── tests/
+│   ├── __init__.py
+│   ├── test_provider_selection.py
+│   ├── test_browserless.py
+│   └── test_api.py
 ├── requirements.txt
 ├── .gitignore
 └── README.md
 ```
 
-Local-only `backend/.env` and `.venv/` are ignored by Git.
+Local-only `backend/.env`, `backend/providers/browserless/.env` and `.venv/`
+are ignored by Git. Non-secret `.env.example` templates remain trackable.
 
 ## Run locally
 
@@ -59,35 +81,231 @@ Then open:
 ```
 http://127.0.0.1:8000/
 http://127.0.0.1:8000/api/health
+http://127.0.0.1:8000/docs
 ```
 
-If port 8000 is occupied, use `--port 8001` instead. No Node/npm or build
-command is required. The old frontend-only command
-(`python3 -m http.server 8000 --directory frontend`) still works for pure UI
-review but does not provide the API.
+If port 8000 is occupied, use another loopback port such as `8001`.
 
-## Backend configuration
+No `playwright install` is required: Playwright is used only to connect to
+Browserless's remote browser, not to launch a local one.
 
-Configuration is loaded explicitly by `backend/config.py`:
+## Configuration
 
-- The `.env` path is resolved relative to `config.py` (`backend/.env`), not the
-  current working directory.
-- Existing process environment variables take precedence over the local file.
-- If `BROWSER_PROVIDER` is absent, the documented default is `browserless`.
-- Explicit empty values and unsupported provider names raise a clear
-  `ConfigurationError` at startup.
-- Only `browserless` is recognised in Phase 2. It is **not** implemented:
-  no provider code, credentials or browser calls exist yet.
+### Common settings
 
-Copy the template if you want a local override:
+`backend/config.py` loads common configuration from `backend/.env` (resolved
+relative to the module) or the process environment. Process environment
+values take precedence. The file is parsed with `dotenv_values`, so it does
+not mutate the process environment.
+
+| Key | Location | Required | Default | Meaning |
+|---|---|---|---|---|
+| `BROWSER_PROVIDER` | process env or `backend/.env` | No | `browserless` | Selects exactly one implemented provider. Empty or unsupported values fail startup. |
+| `ENABLE_PROVIDER_CONNECTION_TEST` | process env or `backend/.env` | No | `false` | Registers the developer Connection Test API. Accepts `true`/`false` case-insensitively; empty or invalid values fail startup. |
+
+Only `browserless` is implemented. `browserbase`, `pydoll` or any other name
+fails clearly at startup; there is no fallback.
+
+### Connection Test API flag
+
+`ENABLE_PROVIDER_CONNECTION_TEST` is core backend configuration, not
+Browserless-specific configuration. It is evaluated once when the application
+starts, so changing it requires restarting or redeploying the backend. There
+is no hot reload or UI toggle.
+
+| Value | Behavior |
+|---|---|
+| absent or `false` | `POST /api/providers/test-connection` is not registered. Requests return HTTP 404, the route is absent from OpenAPI/docs, and no provider probe, browser session or Browserless credit is used. |
+| `true` | The Connection Test API is registered and documented. An explicit call uses the configured provider/method and can consume Browserless credits. |
+
+This flag is **not authentication**. An enabled endpoint can be called by
+anyone with access to the server. Keep it disabled on public deployments and
+during normal client demos; enable it only for controlled developer testing.
+The previous `POST /api/providers/probe` route was removed and returns 404 in
+both modes.
+
+### Browserless settings
+
+These keys belong exclusively to `backend/providers/browserless/`. The
+provider reads its own `.env` with `dotenv_values` in isolation; the file
+does not mutate the process environment and does not communicate with
+`backend/.env` directly.
+
+| Key | Required | Default | Meaning |
+|---|---|---|---|
+| `BROWSERLESS_API_KEY` | Yes for readiness/live probes | — | Browserless API token. Never commit it. |
+| `BROWSERLESS_METHOD` | No | `cdp` | Selects the Browserless method. Only `cdp` is implemented; empty, unknown, `bap` and `browserql` values are rejected. |
+| `BROWSERLESS_ENDPOINT` | No | `wss://production-sfo.browserless.io` | Exact approved CDP WebSocket endpoint. Must use `wss://`, port 443 (implicit or explicit) and the root path; no userinfo, query string or fragment. Do not put a token in this URL. |
+
+Method selection is a second, Browserless-internal boundary. The outer
+provider selector chooses `browserless`, then the Browserless method selector
+chooses exactly one method. Only the selected method module is imported.
+There is no fallback, discovery, parallel execution or automatic switching.
+The existing local `.env` does not need the new setting because absent values
+default to `cdp`; an owner may optionally add `BROWSERLESS_METHOD=cdp`.
+
+Documented Browserless regions include:
+
+| Region | Host | Allowed in this build |
+|---|---|---|
+| US West (default) | `wss://production-sfo.browserless.io` | Yes |
+| Europe UK | `wss://production-lon.browserless.io` | No — requires owner approval and allowlist update |
+| Europe Amsterdam | `wss://production-ams.browserless.io` | No — requires owner approval and allowlist update |
+
+### CDP endpoint security
+
+The same pure validator is used in two places:
+
+1. `load_browserless_config()` before local readiness is reported;
+2. `CdpMethod.probe()` before Playwright starts and before the API key is
+   attached to any URL.
+
+Policy:
+
+- `wss://` only. `ws://`, HTTP, HTTPS and all other schemes are rejected.
+- Exact hostname allowlist: `production-sfo.browserless.io`. Lookalikes,
+  subdomains and arbitrary hosts are rejected.
+- No userinfo, IP literals, fragments, query strings, control characters,
+  whitespace, backslashes or ambiguous authority syntax.
+- Port 443 only, implicit or explicit.
+- Empty path or `/` only.
+
+The token is appended by the client only after validation, using URL
+encoding. An invalid endpoint makes `provider_ready` false and makes the
+probe return the existing sanitized 503 `configuration_error` response
+without starting Playwright or opening a remote session.
+
+TLS certificate verification is not disabled by the application or by the
+connection options used here. Playwright/Node default certificate
+verification applies.
+
+**Redirect residual risk:** Playwright's `connectOverCDP` transport enables
+WebSocket redirect following internally (`followRedirects: true`) and the
+Python API does not expose an option to disable it. The transport strips
+`Authorization`/`access-key` headers on redirect, but this implementation
+places the token in the WebSocket URL query string. A server-controlled
+redirect `Location` containing the token could therefore be followed. The
+initial endpoint is allowlisted; redirect destinations are not independently
+re-validated by this application. This is a disclosed residual transport
+limitation, not comprehensive redirect protection.
+
+Configure locally without exposing the token:
 
 ```bash
-cp backend/.env.example backend/.env
+cp backend/providers/browserless/.env.example backend/providers/browserless/.env
+# Edit backend/providers/browserless/.env locally; never commit it.
 ```
 
-### Health endpoint
+Or inject the token through the process environment:
 
-`GET /api/health` returns HTTP 200:
+```bash
+export BROWSERLESS_API_KEY="..."
+```
+
+Missing credentials do **not** prevent the frontend, health endpoint or API
+docs from starting. They make `provider_ready` false and make the Connection
+Test API return a sanitized 503 when the API is enabled.
+
+## Backend architecture
+
+```
+Existing frontend (unchanged)
+          |
+      FastAPI (backend/main.py)
+          |
+  Connection Test API /api/providers/test-connection
+     registered only when ENABLE_PROVIDER_CONNECTION_TEST=true
+          |
+  Common contract (backend/providers/contract.py)
+     no vendor imports
+          |
+  Provider selector (backend/providers/selector.py)
+     explicit registration; lazy import
+          |
+          +----> Browserless adapter (adapter.py)
+          |         |
+          |         v
+          |   Browserless method contract + selector
+          |     contract.py / selector.py
+          |         | BROWSERLESS_METHOD=cdp
+          |         v
+          |   cdp/client.py (Playwright over CDP) ----> Browserless cloud
+          |         config.py (shared settings)
+          |
+          + - -> Browserbase        FUTURE ONLY — NOT IMPLEMENTED
+          + - -> Pydoll             FUTURE ONLY — NOT IMPLEMENTED
+          + - -> Other providers    FUTURE ONLY — NOT IMPLEMENTED
+          + - -> bap / browserql    FUTURE ONLY — NOT IMPLEMENTED
+```
+
+Only the selected provider and the selected Browserless method are
+instantiated. There is no automatic fallback, parallel execution, discovery
+or boolean per-provider/per-method flag. Import direction is always
+core/API -> outer contract/selector -> provider adapter -> method
+contract/selector -> selected method module. The common contract and API
+never import Browserless endpoints, tokens or response details.
+
+### Connection Test execution and cleanup
+
+```
+POST /api/providers/test-connection
+  (only registered when ENABLE_PROVIDER_CONNECTION_TEST=true)
+  -> outer selector creates the configured provider
+  -> adapter validates local Browserless configuration
+       -> missing/invalid method, credentials or endpoint:
+          sanitized configuration error, no network call
+  -> Browserless method selector creates the configured method (cdp)
+  -> cdp/client.py re-validates the approved endpoint
+       -> invalid: sanitized configuration error, no Playwright/network
+  -> starts Playwright
+  -> attaches the token and calls connect_over_cdp(wss://...?token=...)
+  -> use the remote default context, open a page
+  -> navigate to the fixed benign target https://example.com/
+  -> read title and HTTP status
+  -> finally: browser.close()  (documented Browserless session release)
+  -> finally: playwright.stop() with the existing 10s cleanup bound
+       -> failure: one sanitized WARNING; result unchanged
+       -> timeout: one sanitized WARNING; result unchanged
+  -> normalize result
+  -> return sanitized JSON
+```
+
+Failure paths:
+
+- connect/authentication failure -> sanitized outcome, cleanup `unknown` if
+  no browser handle was acquired;
+- navigation failure after connection -> cleanup is still attempted;
+- overall timeout -> the in-flight operation is cancelled, then cleanup is
+  still attempted if a browser handle exists;
+- cleanup failure or bounded cleanup timeout -> reported as `cleanup:
+  failed`; if the connection test otherwise succeeded, the result becomes
+  `cleanup_error`, never a false success.
+
+Timeouts (code constants):
+
+| Phase | Bound |
+|---|---|
+| Connect | 15 seconds |
+| Navigation | 20 seconds |
+| Overall connection test | 30 seconds |
+| Cleanup / driver stop | 10 seconds |
+
+No retries, fallback, CAPTCHA solving, proxies or license-site navigation are
+implemented.
+
+## API
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/health` | Liveness plus local provider readiness. Always available. No remote call. |
+| POST | `/api/providers/test-connection` | Developer-only fixed-target Connection Test. No request body. Registered only when `ENABLE_PROVIDER_CONNECTION_TEST=true`. |
+| GET | `/docs`, `/redoc`, `/openapi.json` | FastAPI development documentation (local development only). |
+
+`/`, `/style.css` and `/script.js` continue to serve the unchanged frontend.
+The old `POST /api/providers/probe` route is removed and returns 404 in both
+flag modes. Unknown API routes return 404, not frontend HTML.
+
+### Health semantics
 
 ```json
 {
@@ -97,30 +315,54 @@ cp backend/.env.example backend/.env
 }
 ```
 
-This reports server liveness and configuration only. `provider_ready` is
-always `false` in Phase 2 and does **not** mean verification is operational.
+`provider_ready` is true only when the selected adapter is available and its
+required local configuration is present and valid. It does not prove remote
+connectivity and does not call Browserless. A configured but remotely
+rejected key can still be locally ready; use the Connection Test API (when
+enabled) to check the account.
 
-## Phase 2 architecture
+### Connection Test API response
 
+```json
+{
+  "provider": "browserless",
+  "outcome": "success",
+  "page_title": "Example Domain",
+  "http_status": 200,
+  "error_code": null,
+  "error_message": null,
+  "cleanup": "completed"
+}
 ```
-Browser
-  |
-  | HTTP (one origin, one local server)
-  v
-+---------------- Python / FastAPI ----------------+
-|                                                  |
-|  / and existing static assets --> frontend/      |
-|  /api/health ------------------> health handler  |
-|                                                  |
-|  backend/.env --> configuration loader           |
-|                   BROWSER_PROVIDER=browserless   |
-+--------------------------------------------------+
+
+`outcome` is one of `success`, `configuration_error`,
+`authentication_error`, `connection_error`, `navigation_error`, `timeout`,
+`cleanup_error`, `provider_error`. `cleanup` is one of `not_required`,
+`completed`, `failed`, `unknown`, and describes **remote browser session
+closure only**. Local Playwright driver shutdown failures are reported as
+sanitized WARNING logs and do not change this field. Error messages are fixed,
+sanitized messages; raw exceptions, headers, token-bearing URLs and
+credentials are never returned or logged.
+
+HTTP mapping:
+
+| Status | Meaning |
+|---|---|
+| 200 | Probe succeeded and cleanup completed (or was not required). |
+| 503 | Missing/invalid local configuration or provider unavailable. |
+| 502 | Upstream authentication, connection, navigation, cleanup or provider failure. |
+| 504 | Bounded timeout. |
+
+## Tests
+
+Offline tests use fake Playwright objects and a fake provider; they do not
+contact Browserless.
+
+```bash
+python -m unittest discover -s tests -t . -v
 ```
 
-Provider selection, browser adapters, verification logic, Excel parsing and
-session lifecycle are **future work (Phase 3+)** and are not implemented.
-
-## Features implemented (frontend)
+## Features implemented (frontend, unchanged)
 
 - **Light & dark themes** with a header toggle (choice remembered per browser).
 - **Verification input** — mandatory website URL plus three search methods:
@@ -128,52 +370,88 @@ session lifecycle are **future work (Phase 3+)** and are not implemented.
 - **Running states** — per-method progress indicators, a Stop Verification
   control, and locked inputs while a run is active.
 - **Reset Form** clears all inputs back to the empty state.
-- **Live Activity** — current run only (no historical run dropdown), with an
-  empty-state placeholder, an animated timeline, and subtle hover-reveal
-  scrollbars.
-- **Verification Results** — session summary counters, pill-shaped segmented
-  controls (License Lookup / Detailed Verification), and compact single-line
-  run accordions with a globe icon and website hostname. Completed runs are
-  preserved as new runs are added within the session.
-- **License Lookup** — official source record details; Record Found, Record
-  Not Found, Needs Review, and Multiple Matches outcomes.
-- **Detailed Verification** — claimed vs. official field-by-field comparison
-  with Match / Mismatch / Not Provided / Not on Source states, discrepancy
-  highlighting, and a comments & discrepancies summary.
-- **Source Evidence** — official website, verification timestamp, Open Official
-  Website, View Captured Screenshot (modal), and helper text.
-- **Session controls** — Clear Session and (simulated) Download Results.
+- **Live Activity** — current run only, empty-state placeholder, animated
+  timeline, and hover-reveal scrollbars.
+- **Verification Results** — session counters, segmented License Lookup /
+  Detailed Verification controls, and compact run accordions.
+- **License Lookup** — simulated Record Found, Record Not Found, Needs Review
+  and Multiple Matches outcomes.
+- **Detailed Verification** — simulated claimed vs. official comparison with
+  Match / Mismatch / Not Provided / Not on Source states.
+- **Source Evidence** — simulated website/timestamp/evidence placeholders.
+- **Session controls** — Clear Session and simulated Download Results.
 
 ## Demonstrating the UI states
 
-The default screen is empty. Enter a website URL, pick a method, and start a
-verification to populate the session with sample results. Because the data is
-simulated, outcomes are chosen deterministically so every state can be
-reviewed:
+The verification button still runs the frontend's `simulate()` function. It
+does not call the backend and does not start a real verification. Because the
+data is simulated, outcomes are chosen deterministically:
 
-| Method       | Input                                   | Resulting state                         |
-|--------------|-----------------------------------------|-----------------------------------------|
-| License No.  | any normal value (e.g. `RN123456`)      | Record Found (License Lookup)           |
-| License No.  | value containing `000` (e.g. `RN000999`)| Record Not Found                        |
-| License No.  | value containing `TIMEOUT`              | Technical failure (not "invalid")       |
-| License No.  | value containing `CAPTCHA`              | Needs Review — access restricted        |
-| Name         | any First + Last name                   | Multiple Matches → Needs Review         |
-| Excel        | attach the sample workbook              | Detailed Verification batch (1 discrepancy) |
-
-Technical failures and access challenges are always presented as *incomplete /
-needs review*, never as an invalid license.
+| Method | Input | Resulting state |
+|---|---|---|
+| License No. | any normal value (e.g. `RN123456`) | Record Found |
+| License No. | value containing `000` | Record Not Found |
+| License No. | value containing `TIMEOUT` | Technical failure |
+| License No. | value containing `CAPTCHA` | Needs Review |
+| Name | any First + Last name | Multiple Matches |
+| Excel | attach the sample workbook | Detailed Verification batch |
 
 ## Scope & limitations
 
-- The verification button still runs the frontend's `simulate()` function. It
-  does **not** call the backend and does not start a real verification.
-- No Browserless/provider calls, real Excel parsing, live API calls, database,
-  streaming, cancellation or deployment.
-- The Excel "browse file" control attaches a sample workbook; no file is read.
-- Download Results exports the current session's simulated runs as JSON, marked
-  as sample data.
-- Evidence screenshots are placeholders.
+- No license lookup, license-site adapters, Excel parsing, comparison engine,
+  database, queues, streaming, cancellation, deployment or frontend API
+  wiring.
+- The Connection Test API is developer-only, disabled by default, and must
+  not be exposed publicly when enabled.
+- The Connection Test API uses a fixed benign target; arbitrary URLs are not
+  accepted.
+- The Connection Test API is not authentication. When enabled, anyone with
+  access can call it and consume Browserless credits.
+- The old `POST /api/providers/probe` route was removed and returns 404.
+- Only the `cdp` Browserless method is implemented. `bap` and `browserql` are
+  future methods and are rejected until implemented.
+- The initial CDP endpoint is allowlisted, but Playwright follows WebSocket
+  redirects internally; redirect destinations are not independently
+  re-validated. See the CDP endpoint security section.
+- Cleanup is only reported as observed. If a WebSocket connection fails
+  before a browser handle is obtained, remote release cannot be confirmed;
+  the result reports `cleanup: unknown`.
+- Local Playwright driver shutdown is separate from remote cleanup. It is
+  attempted in a `finally` block with the existing 10-second cleanup bound.
+  A failure logs exactly one sanitized warning,
+  `Local Playwright driver shutdown failed`; a timeout logs exactly one
+  sanitized warning, `Local Playwright driver shutdown timed out`. Raw
+  exceptions, tokens, authenticated URLs and environment data are not logged.
+  The public `cleanup` field continues to describe remote browser closure
+  only, so `cleanup: completed` does not guarantee that the local driver
+  process exited. A failed or timed-out stop may leave a local driver process;
+  the warning does not release it.
+- The UI still contains simulated healthcare source values such as
+  `RN123456`, `Registered Nurse`, `LPN203755` and `NC Board of Nursing`.
+  These are sample/source data, not UI labels, and are not changed in this
+  phase.
 
-The JavaScript is intentionally straightforward so backend integration can be
-added later: replace the `simulate()` function in `script.js` with real calls
-that return the same run-object shape documented directly above it.
+## Manual live validation
+
+After configuring credentials locally, start normally. The Connection Test
+API is disabled by default:
+
+```bash
+python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+curl -s http://127.0.0.1:8000/api/health
+# POST /api/providers/test-connection returns 404 while disabled.
+```
+
+For controlled developer testing only, restart the backend with the flag
+enabled. The flag is evaluated at startup, so a restart is required:
+
+```bash
+ENABLE_PROVIDER_CONNECTION_TEST=true \
+  python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+curl -s http://127.0.0.1:8000/api/health
+curl -s -X POST http://127.0.0.1:8000/api/providers/test-connection
+```
+
+Do not enable or expose the Connection Test API publicly or for routine client
+demos. It is not authentication and can consume Browserless credits. The old
+`POST /api/providers/probe` route returns 404 in both modes.
