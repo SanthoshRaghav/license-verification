@@ -68,8 +68,9 @@ a:hover { color: var(--accent); }
 /* ---------- Columns ---------- */
 .cols { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 16px; align-items: stretch; }
 .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 18px; display: flex; flex-direction: column; }
-.panel.input { flex: 520 1 420px; min-width: 0; }
-.panel.activity { flex: 480 1 360px; min-width: 0; }
+/* Approved handoff proportions: Verification Input ~42% / Live Activity ~58% */
+.panel.input { flex: 420 1 320px; min-width: 0; }
+.panel.activity { flex: 580 1 380px; min-width: 0; }
 .panel-h { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .panel-h h2 { margin: 0; font-size: 15px; font-weight: 600; }
 .panel-sub { font-size: 12.5px; color: var(--muted); margin: 3px 0 0; }
@@ -208,15 +209,6 @@ label.f { display: block; font-size: 13px; font-weight: 500; color: var(--text2)
 .empty-res h3 { margin: 0; font-size: 15px; font-weight: 600; }
 .empty-res p { margin: 0; font-size: 13px; color: var(--muted); max-width: 420px; line-height: 1.5; }
 
-/* ---------- Segmented pills ---------- */
-.pills { display: inline-flex; gap: 6px; margin-top: 16px; background: var(--surface2); border: 1px solid var(--border); border-radius: 999px; padding: 4px; }
-.pill { border: 1px solid transparent; background: transparent; color: var(--text2); font-size: 14px; font-weight: 600; min-height: 40px; padding: 10px 16px; border-radius: 999px; display: inline-flex; align-items: center; gap: 8px; }
-.pill svg { flex: none; }
-.pill:hover:not([aria-selected="true"]) { background: var(--surface); color: var(--text); }
-.pill .cnt { font-size: 11.5px; font-weight: 700; color: var(--muted); background: var(--surface); border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px; }
-.pill[aria-selected="true"] { background: var(--accent); border-color: var(--accent); color: var(--pillSelText); }
-.pill[aria-selected="true"] .cnt { background: color-mix(in srgb, var(--pillSelText) 20%, transparent); color: var(--pillSelText); border-color: transparent; }
-
 /* ---------- Run accordions ---------- */
 .runs { margin-top: 16px; display: flex; flex-direction: column; gap: 12px; }
 .run { border: 1px solid var(--border); border-radius: 11px; overflow: hidden; background: var(--surface); }
@@ -254,7 +246,10 @@ table { width: 100%; border-collapse: collapse; }
 .tbl .name { font-weight: 600; }
 
 /* ---------- Detail block (field comparison) ---------- */
-.detail { margin-top: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface2); padding: 16px; }
+/* Outer gap lives on the expanded-row wrapper cell (approved handoff ~14px),
+   NOT as extra internal padding on the neutral detail card. */
+.tbl td.detail-cell, td.detail-cell { padding: 14px; background: transparent; }
+.detail { margin-top: 0; border: 1px solid var(--border); border-radius: 10px; background: var(--surface2); padding: 16px; }
 .idrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .idrow .nm { font-size: 15px; font-weight: 700; }
 .idrow .meta { font-size: 12px; color: var(--muted); margin-top: 2px; display: flex; gap: 12px; flex-wrap: wrap; }
@@ -341,8 +336,7 @@ table { width: 100%; border-collapse: collapse; }
   .run-info { display: none; }
   .res-act { width: 100%; }
   .res-act .btn { flex: 1; justify-content: center; }
-  .pills { width: 100%; }
-  .pill { flex: 1; justify-content: center; padding: 10px 8px; font-size: 13px; }
+  .tbl td.detail-cell, td.detail-cell { padding: 10px; }
 }
 @media (max-width: 480px) {
   .hdr { gap: 10px; }

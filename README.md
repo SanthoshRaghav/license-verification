@@ -30,9 +30,9 @@ returned by a source — they are not UI labels.
 ```
 license-verification/
 ├── frontend/
-│   ├── index.html                  # app shell / markup (unchanged)
-│   ├── style.css                   # design system / themes (unchanged)
-│   └── script.js                   # UI behavior + simulated data (unchanged)
+│   ├── index.html                  # app shell / markup (Excel-only input)
+│   ├── style.css                   # design system / themes (light + dark)
+│   └── script.js                   # UI behavior + simulated sample runs
 ├── backend/
 │   ├── __init__.py
 │   ├── main.py                     # FastAPI app, health, Connection Test API, static serving
@@ -362,39 +362,60 @@ contact Browserless.
 python -m unittest discover -s tests -t . -v
 ```
 
-## Features implemented (frontend, unchanged)
+## Features implemented (frontend)
+
+Refined to an **Excel-only verification workflow** (the approved UI/UX handoff):
 
 - **Light & dark themes** with a header toggle (choice remembered per browser).
-- **Verification input** — mandatory website URL plus three search methods:
-  License No., Name (First/Last), and Excel workbook upload (simulated picker).
-- **Running states** — per-method progress indicators, a Stop Verification
-  control, and locked inputs while a run is active.
-- **Reset Form** clears all inputs back to the empty state.
-- **Live Activity** — current run only, empty-state placeholder, animated
-  timeline, and hover-reveal scrollbars.
-- **Verification Results** — session counters, segmented License Lookup /
-  Detailed Verification controls, and compact run accordions.
-- **License Lookup** — simulated Record Found, Record Not Found, Needs Review
-  and Multiple Matches outcomes.
-- **Detailed Verification** — simulated claimed vs. official comparison with
-  Match / Mismatch / Not Provided / Not on Source states.
-- **Source Evidence** — simulated website/timestamp/evidence placeholders.
-- **Session controls** — Clear Session and simulated Download Results.
+- **Verification input — Excel workbook only.** A single `.xlsx` workbook at a
+  time (simulated picker); each record in the workbook carries its own official
+  licensing website URL and search criteria. Drag-and-drop area, browse
+  interaction, and ready/removal of the selected file. (The former website-URL
+  field and License No./Name/Excel mode selector were removed.)
+- **Running states** — record-by-record progress, a Stop Verification control,
+  and a locked workbook (cannot be removed/replaced; Reset unavailable) while a
+  run is active.
+- **Reset Form** clears the current input; **Clear Session** clears session
+  results/history.
+- **Live Activity** — current run only (no history selector), empty-state
+  placeholder, animated timeline with record-specific website information, and
+  hover-reveal scrollbars.
+- **Verification Results** — session counters and compact run accordions. One
+  run per processed workbook; records of all kinds appear together inside the
+  run, and completed runs are preserved as new runs are added. (The License
+  Lookup / Detailed Verification pill tabs and the Download Results button were
+  removed.)
+- **Multi-website run headers** — a run header shows **"Multiple websites"**
+  when its records span more than one distinct source host, or the single
+  hostname otherwise (never a row count, never an assumed single URL).
+- **Record details** (expand "View Details") — neutral detail card with an
+  outer surrounding gap on the expanded-row wrapper (no blue accent line or
+  blue selected-row background). Covers official source record details (Record
+  Found) and claimed-vs-official field-by-field comparison with Match /
+  Mismatch / Not Provided / Not on Source, discrepancy highlighting, and a
+  comments & discrepancies summary.
+- **Outcomes** — Verified, Discrepancy Found, Record Found, Multiple Matches,
+  Needs Review (access challenge), Not Found, and technical failure. Technical
+  failures and access challenges are presented as *incomplete / needs review*,
+  never as an invalid license.
+- **Source Evidence** — official website, verification timestamp, Open Official
+  Website, View Captured Screenshot (modal), and helper text.
 
 ## Demonstrating the UI states
 
-The verification button still runs the frontend's `simulate()` function. It
-does not call the backend and does not start a real verification. Because the
-data is simulated, outcomes are chosen deterministically:
+The Start Verification button runs the frontend's clearly-marked sample runs
+(the `SCENARIOS` section of `script.js`). It does not call the backend and does
+not start a real verification. Attach the sample workbook and start a run;
+successive runs rotate through the approved sample scenarios so every populated
+state can be reviewed:
 
-| Method | Input | Resulting state |
+| Start # (then repeat) | Sample run | State shown |
 |---|---|---|
-| License No. | any normal value (e.g. `RN123456`) | Record Found |
-| License No. | value containing `000` | Record Not Found |
-| License No. | value containing `TIMEOUT` | Technical failure |
-| License No. | value containing `CAPTCHA` | Needs Review |
-| Name | any First + Last name | Multiple Matches |
-| Excel | attach the sample workbook | Detailed Verification batch |
+| 1 | mixed workbook, 3 websites | Discrepancy + Verified + Record Found; expandable comparison and lookup details |
+| 2 | name-match workbook | Multiple Matches → Needs Review |
+| 3 | access-challenge workbook | Needs Review — access restricted (not invalid) |
+| 4 | timeout workbook | Technical failure (not "invalid") |
+| 5 | not-found workbook | Record Not Found |
 
 ## Scope & limitations
 

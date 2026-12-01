@@ -2,12 +2,14 @@
    License Verification — POC (frontend only)
    Plain Vanilla JS. No build step, no dependencies.
 
-   SCOPE: This file drives the UI only. Every verification
-   result produced here is SIMULATED sample data generated in
-   the clearly-marked `simulate()` section below. There is no
-   backend, no Excel parsing and no live website verification.
-   Backend integration replaces `simulate()` with real calls
-   that return the same run-object shape documented there.
+   SCOPE: UI only. Input is a single .xlsx workbook; each record
+   in the workbook carries its own official licensing website URL
+   and search criteria. There is no backend, no Excel parsing and
+   no live website verification in this layer. Every result shown
+   is SIMULATED sample data generated in the clearly-marked
+   `SCENARIOS` section so the approved populated/expanded UI states
+   can be reviewed. Backend integration replaces the simulated run
+   objects with real runs of the same shape (see SCENARIOS).
    ============================================================ */
 
 (function () {
@@ -23,8 +25,7 @@
   }
   function pad3(n) { return String(n).padStart(3, "0"); }
   function nowClock(offsetSec = 0) {
-    const d = new Date(Date.now() + offsetSec * 1000);
-    return d.toTimeString().slice(0, 8);
+    return new Date(Date.now() + offsetSec * 1000).toTimeString().slice(0, 8);
   }
   function stamp() {
     const d = new Date();
@@ -38,14 +39,6 @@
     const mon = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][d.getMonth()];
     return `${day} ${mon} ${d.toTimeString().slice(0, 5)}`;
   }
-  function hostOf(url) {
-    try {
-      const u = new URL(/^https?:\/\//i.test(url) ? url : "https://" + url);
-      return u.hostname.replace(/^www\./, "");
-    } catch (_) {
-      return (url || "").replace(/^https?:\/\//i, "").replace(/^www\./, "").split("/")[0] || "licensing-website.example";
-    }
-  }
 
   /* ---------- inline SVG icons ---------- */
   const ICON = {
@@ -56,17 +49,19 @@
     chev: '<svg class="chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M9 6l6 6-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     extlink: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     image: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M3 15l5-4 4 3 4-4 5 5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-    imageSm: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M3 15l5-4 4 3 4-4 5 5" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+    imageSm: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M3 15l5-4 4 3 4-4 5 5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    excel: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" stroke-linejoin="round"/><path d="M14 3v6h6" stroke-linejoin="round"/></svg>'
   };
 
   /* ---------- application state ---------- */
   const state = {
-    method: "license",          // 'license' | 'name' | 'excel'
     run: "idle",                // 'idle' | 'running' | 'stopping'
-    tab: "lookup",              // 'lookup' | 'compare'
-    fileLoaded: false,          // simulated Excel workbook attached
+    fileLoaded: false,          // simulated .xlsx workbook attached
     invalidFile: false,
     runCounter: 0,
+    scenarioIdx: 0,             // rotates the simulated sample run on each Start
+    activeScenario: null,       // scenario chosen at Start (drives progress + result)
+    excelDone: 0,
     runs: [],                   // completed run objects (this session only)
     counters: { processed: 0, success: 0, disc: 0, review: 0 }
   };
@@ -76,16 +71,14 @@
 
   /* ---------- DOM refs ---------- */
   const app = $("#app");
-  const urlInput = $("#url");
-  const urlHint = $("#urlHint");
-  const methodFields = $("#methodFields");
+  const uploadBox = $("#uploadBox");
   const actions = $("#actions");
   const activityStatus = $("#activityStatus");
   const activityBody = $("#activityBody");
   const batchProgress = $("#batchProgress");
 
   /* ============================================================
-     THEME
+     THEME (unchanged design-token theme system)
      ============================================================ */
   function setTheme(theme) {
     app.setAttribute("data-theme", theme);
@@ -102,108 +95,19 @@
   })();
 
   /* ============================================================
-     METHOD SWITCHER
+     VERIFICATION INPUT — single .xlsx workbook
      ============================================================ */
-  $$(".seg-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      if (state.run !== "idle") return;
-      state.method = btn.dataset.method;
-      $$(".seg-btn").forEach((b) => b.setAttribute("aria-pressed", b === btn));
-      renderMethodFields();
-      renderActions();
-    });
-  });
-
-  function renderMethodFields() {
-    const locked = state.run !== "idle";
+  function renderUpload() {
     const running = state.run === "running" || state.run === "stopping";
-    let html = "";
+    let cls = "upload", inner = "";
 
-    if (state.method === "license") {
-      if (running) {
-        html = `
-          <div class="field">
-            <label class="f">License Number <span class="req">*</span></label>
-            <div class="readrun">
-              <div class="file-ic busy"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 15h4M15 15h2M7 9h10" stroke-linecap="round"/></svg></div>
-              <div class="file-txt">
-                <div class="rr-val mono">${esc($("#lic") ? $("#lic").value : state._lic || "")}</div>
-                <div class="file-meta2"><span class="runstat"><span class="pulse"></span>Verification in progress</span></div>
-              </div>
-            </div>
-            <div class="ibar" role="progressbar" aria-label="Verification in progress"><span></span></div>
-          </div>`;
-      } else {
-        html = `
-          <div class="field">
-            <label class="f" for="lic">License Number <span class="req">*</span></label>
-            <input class="input-c" id="lic" type="text" placeholder="e.g. RN123456" value="${esc(state._lic || "")}" />
-            <p class="hint">Retrieve the official license record using its license number. May contain letters, prefixes and leading zeros.</p>
-          </div>`;
-      }
-    } else if (state.method === "name") {
-      if (running) {
-        html = `
-          <div class="field">
-            <label class="f">Full Name <span class="req">*</span></label>
-            <div class="readrun">
-              <div class="file-ic busy"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 4-6 8-6s8 2 8 6" stroke-linecap="round"/></svg></div>
-              <div class="file-txt">
-                <div class="rr-val">${esc((state._fn || "") + " " + (state._ln || "")).trim()}</div>
-                <div class="file-meta2"><span class="runstat"><span class="pulse"></span>Verification in progress</span></div>
-              </div>
-            </div>
-            <div class="ibar" role="progressbar" aria-label="Verification in progress"><span></span></div>
-          </div>`;
-      } else {
-        html = `
-          <div class="field">
-            <div class="two">
-              <div>
-                <label class="f" for="fn">First Name <span class="req">*</span></label>
-                <input class="input-c" id="fn" type="text" placeholder="e.g. Jennifer" value="${esc(state._fn || "")}" />
-              </div>
-              <div>
-                <label class="f" for="ln">Last Name <span class="req">*</span></label>
-                <input class="input-c" id="ln" type="text" placeholder="e.g. Lee" value="${esc(state._ln || "")}" />
-              </div>
-            </div>
-            <p class="hint">Find matching license records by name. A name search may return multiple records.</p>
-          </div>`;
-      }
-    } else if (state.method === "excel") {
-      const inner = excelInner();
-      html = `
-        <div class="field">
-          <label class="f">Excel workbook <span class="req">*</span></label>
-          <div class="upload ${excelCls()}">${inner}</div>
-          <p class="hint">Search records and compare any supplied information against the official source.</p>
-        </div>`;
-    }
-
-    methodFields.innerHTML = html;
-
-    // wire inputs → state (so values survive re-render)
-    const lic = $("#lic"); if (lic) lic.addEventListener("input", (e) => { state._lic = e.target.value; refreshStartEnabled(); });
-    const fn = $("#fn"); if (fn) fn.addEventListener("input", (e) => { state._fn = e.target.value; refreshStartEnabled(); });
-    const ln = $("#ln"); if (ln) ln.addEventListener("input", (e) => { state._ln = e.target.value; refreshStartEnabled(); });
-    const browse = $("#browseBtn"); if (browse) browse.addEventListener("click", simulatePickFile);
-  }
-
-  function excelCls() {
-    if (state.run === "running" || state.run === "stopping") return "";
-    if (state.fileLoaded) return "";
-    return "drophint" + (state.invalidFile ? " invalid" : "");
-  }
-
-  function excelInner() {
-    const running = state.run === "running" || state.run === "stopping";
     if (running) {
-      const done = state._excelDone || 0, total = state._excelTotal || 5;
+      const total = state.activeScenario ? state.activeScenario.recordCount : 0;
+      const done = state.excelDone;
       const pct = total ? Math.round((done / total) * 100) : 0;
-      return `
+      inner = `
         <div class="file-row">
-          <div class="file-ic busy"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" stroke-linejoin="round"/><path d="M14 3v6h6" stroke-linejoin="round"/></svg></div>
+          <div class="file-ic busy">${ICON.excel}</div>
           <div class="file-txt">
             <div class="file-nm" title="sample_batch.xlsx">sample_batch.xlsx</div>
             <div class="file-meta2"><span class="runstat"><span class="pulse"></span>Verification in progress</span></div>
@@ -214,23 +118,30 @@
           <div class="bar"><span style="width:${pct}%"></span></div>
           <div class="prog-rec">Processing record ${Math.min(done + 1, total)} of ${total}</div>
         </div>`;
-    }
-    if (state.fileLoaded) {
-      return `
+    } else if (state.fileLoaded) {
+      inner = `
         <div class="file-row">
-          <div class="file-ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" stroke-linejoin="round"/><path d="M14 3v6h6" stroke-linejoin="round"/></svg></div>
+          <div class="file-ic">${ICON.excel}</div>
           <div class="file-txt">
             <div class="file-nm" title="sample_batch.xlsx">sample_batch.xlsx</div>
             <div class="file-meta2"><span>18 KB (sample)</span><span class="ready">${ICON.check}Ready for verification</span></div>
           </div>
           <div class="file-act"><button type="button" class="linkbtn danger" id="removeFileBtn">Remove</button></div>
         </div>`;
+    } else {
+      cls += " drophint" + (state.invalidFile ? " invalid" : "");
+      inner = `
+        <span class="di" aria-hidden="true"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 16V4M8 8l4-4 4 4" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" stroke-linecap="round"/></svg></span>
+        <p class="dp">Drag and drop an Excel workbook, or <button type="button" class="browse" id="browseBtn">browse file</button></p>
+        <p class="fmt">Supported format: .xlsx · one workbook at a time</p>
+        ${state.invalidFile ? `<p class="val-msg">${ICON.warn}Unsupported or empty file. Upload a single .xlsx workbook.</p>` : ""}`;
     }
-    return `
-      <span class="di" aria-hidden="true"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 16V4M8 8l4-4 4 4" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" stroke-linecap="round"/></svg></span>
-      <p class="dp">Drag and drop an Excel workbook, or <button type="button" class="browse" id="browseBtn">browse file</button></p>
-      <p class="fmt">Supported format: .xlsx · one workbook at a time</p>
-      ${state.invalidFile ? `<p class="val-msg">${ICON.warn}Unsupported or empty file. Upload a single .xlsx workbook.</p>` : ""}`;
+
+    uploadBox.className = cls;
+    uploadBox.innerHTML = inner;
+
+    const browse = $("#browseBtn"); if (browse) browse.addEventListener("click", simulatePickFile);
+    const remove = $("#removeFileBtn"); if (remove) remove.addEventListener("click", removeFile);
   }
 
   // Simulated file picker — no real file is read. Attaches a sample workbook.
@@ -238,7 +149,13 @@
     if (state.run !== "idle") return;
     state.fileLoaded = true;
     state.invalidFile = false;
-    renderMethodFields();
+    renderUpload();
+    renderActions();
+  }
+  function removeFile() {
+    if (state.run !== "idle") return;      // workbook is locked while running
+    state.fileLoaded = false;
+    renderUpload();
     renderActions();
   }
 
@@ -248,7 +165,7 @@
   function renderActions() {
     let html = "";
     if (state.run === "idle") {
-      html += `<button type="button" class="btn primary" id="startBtn">
+      html += `<button type="button" class="btn primary" id="startBtn" ${state.fileLoaded ? "" : "disabled"}>
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4-4" stroke-linecap="round"/></svg>
         Start Verification</button>`;
     } else if (state.run === "running") {
@@ -258,76 +175,43 @@
     } else if (state.run === "stopping") {
       html += `<button type="button" class="btn stopping" disabled><span class="spin" aria-hidden="true"></span>Stopping…</button>`;
     }
+    // Reset Form affects the current input only; unavailable while running.
     html += `<button type="button" class="btn ghost" id="resetBtn" ${state.run !== "idle" ? "disabled" : ""}>Reset Form</button>`;
     actions.innerHTML = html;
 
-    const startBtn = $("#startBtn");
-    if (startBtn) { startBtn.addEventListener("click", startVerification); refreshStartEnabled(); }
+    const startBtn = $("#startBtn"); if (startBtn) startBtn.addEventListener("click", startVerification);
     const stopBtn = $("#stopBtn"); if (stopBtn) stopBtn.addEventListener("click", stopVerification);
     const resetBtn = $("#resetBtn"); if (resetBtn) resetBtn.addEventListener("click", resetForm);
-    const removeBtn = $("#removeFileBtn"); if (removeBtn) removeBtn.addEventListener("click", () => { state.fileLoaded = false; renderMethodFields(); renderActions(); });
-  }
-
-  function formReady() {
-    if (!urlInput.value.trim()) return false;
-    if (state.method === "license") return !!(state._lic && state._lic.trim());
-    if (state.method === "name") return !!((state._fn && state._fn.trim()) && (state._ln && state._ln.trim()));
-    if (state.method === "excel") return state.fileLoaded;
-    return false;
-  }
-  function refreshStartEnabled() {
-    const btn = $("#startBtn");
-    if (btn) btn.disabled = !formReady();
-  }
-
-  function lockInputs(locked) {
-    urlInput.disabled = locked;
-    $$(".seg-btn").forEach((b) => (b.disabled = locked));
   }
 
   /* ============================================================
-     RUN LIFECYCLE
+     RUN LIFECYCLE (retained prototype behavior, Excel-only)
      ============================================================ */
   function startVerification() {
-    if (state.run !== "idle") return;
-    // validate
-    if (!urlInput.value.trim()) {
-      urlInput.classList.add("invalid");
-      urlHint.classList.add("err");
-      urlHint.textContent = "A verification website URL is required.";
-      urlInput.focus();
-      return;
-    }
-    urlInput.classList.remove("invalid");
-    urlHint.classList.remove("err");
-    urlHint.textContent = "Enter the official licensing website to verify against.";
-    if (!formReady()) return;
-
+    if (state.run !== "idle" || !state.fileLoaded) return;
     clearTimers();
+    // Choose the sample run for this verification (rotates through the approved
+    // sample scenarios so each populated state remains reviewable).
+    state.activeScenario = SCENARIOS[state.scenarioIdx % SCENARIOS.length]();
+    state.scenarioIdx += 1;
+    state.excelDone = 0;
     state.run = "running";
-    lockInputs(true);
-    renderMethodFields();
+    renderUpload();
     renderActions();
+    renderRunningActivity();
 
-    if (state.method === "excel") {
-      state._excelTotal = 5; state._excelDone = 0;
+    const total = state.activeScenario.recordCount;
+    const step = () => {
+      state.excelDone += 1;
+      renderUpload();
       renderRunningActivity();
-      // advance record-by-record
-      const step = () => {
-        state._excelDone += 1;
-        renderMethodFields();     // progress bar in input panel
-        renderRunningActivity();  // batch + timeline
-        if (state._excelDone >= state._excelTotal) {
-          later(finishRun, 700);
-        } else {
-          later(step, 850);
-        }
-      };
-      later(step, 850);
-    } else {
-      renderRunningActivity();
-      later(finishRun, 2600);
-    }
+      if (state.excelDone >= total) {
+        later(finishRun, 700);
+      } else {
+        later(step, 850);
+      }
+    };
+    later(step, 850);
   }
 
   function stopVerification() {
@@ -335,11 +219,12 @@
     clearTimers();
     state.run = "stopping";
     renderActions();
-    renderMethodFields();
+    renderUpload();
     later(() => {
       state.run = "idle";
-      lockInputs(false);
-      renderMethodFields();
+      state.activeScenario = null;
+      state.excelDone = 0;
+      renderUpload();
       renderActions();
       renderStoppedActivity();
     }, 1100);
@@ -347,17 +232,17 @@
 
   function finishRun() {
     clearTimers();
-    const run = simulate();            // <-- SIMULATED result (see below)
+    const run = state.activeScenario;     // SIMULATED result (see SCENARIOS)
     state.runCounter += 1;
     run.id = "#" + pad3(state.runCounter);
-    state.runs.unshift(run);           // newest first
+    state.runs.unshift(run);              // newest first
     applyCounters(run);
 
     state.run = "idle";
-    lockInputs(false);
-    // Excel file is consumed by the run, matching the design (form clears the workbook).
-    if (state.method === "excel") state.fileLoaded = false;
-    renderMethodFields();
+    state.activeScenario = null;
+    state.excelDone = 0;
+    state.fileLoaded = false;             // workbook consumed by the run
+    renderUpload();
     renderActions();
     renderCompletedActivity(run);
     renderResults();
@@ -366,19 +251,15 @@
   function resetForm() {
     if (state.run !== "idle") return;
     clearTimers();
-    state._lic = ""; state._fn = ""; state._ln = "";
-    state.fileLoaded = false; state.invalidFile = false;
-    urlInput.value = "";
-    urlInput.classList.remove("invalid");
-    urlHint.classList.remove("err");
-    urlHint.textContent = "Enter the official licensing website to verify against.";
-    renderMethodFields();
+    state.fileLoaded = false;
+    state.invalidFile = false;
+    renderUpload();
     renderActions();
     renderIdleActivity();
   }
 
   /* ============================================================
-     ACTIVITY PANEL  (current run only — replaced each run)
+     LIVE ACTIVITY (current run only — replaced each run)
      ============================================================ */
   function setStatus(text, cls, withSpin) {
     activityStatus.className = "status-pill" + (cls ? " " + cls : "");
@@ -406,42 +287,25 @@
 
   function renderRunningActivity() {
     setStatus("Running", "running", true);
-    const host = hostOf(urlInput.value);
-    if (state.method === "excel") {
-      const total = state._excelTotal, done = state._excelDone;
-      const rec = SAMPLE.batchRecords[Math.min(done, total - 1)];
-      batchProgress.innerHTML = `
-        <div class="batch">
-          <div class="batch-top"><span>Processing record ${Math.min(done + 1, total)} of ${total}</span><span class="rec">${esc(rec.lic)} · ${esc(rec.name)}</span></div>
-          <div class="bar"><span style="width:${Math.round((done / total) * 100)}%"></span></div>
-        </div>`;
-      let rows = "";
-      rows += ev("ok", nowClock(-90), "Verification run started", `${total} records queued from workbook`);
-      rows += ev("ok", nowClock(-87), "Connecting to cloud browser");
-      rows += ev("ok", nowClock(-85), "Official licensing website opened", host);
-      for (let i = 0; i < done; i++) {
-        const r = SAMPLE.batchRecords[i];
-        rows += ev("ok", nowClock(-70 + i * 8), `Record ${i + 1} verified — ${r.name}`, r.note);
-      }
-      if (done < total) {
-        const r = SAMPLE.batchRecords[done];
-        rows += ev("cur", nowClock(), "Comparing submitted fields", `Record ${done + 1} of ${total} · ${r.lic}`);
-        rows += ev("", "—", "Verification completed", `Records ${done + 2}–${total} pending`, true);
-      } else {
-        rows += ev("ok", nowClock(), "Verification completed", `${total} of ${total} records processed`);
-      }
-      activityBody.innerHTML = `<div class="timeline" role="log" tabindex="0" aria-label="Current run activity">${rows}</div>`;
+    const sc = state.activeScenario;
+    const total = sc.recordCount, done = state.excelDone;
+    const first = sc.records0;  // first record descriptor for sample copy
+    batchProgress.innerHTML = `
+      <div class="batch">
+        <div class="batch-top"><span>Processing record ${Math.min(done + 1, total)} of ${total}</span><span class="rec">${esc(first.lic)} · ${esc(first.name)}</span></div>
+        <div class="bar"><span style="width:${total ? Math.round((done / total) * 100) : 0}%"></span></div>
+      </div>`;
+    let rows = "";
+    rows += ev("ok", nowClock(-30), "Verification run started", `${total} record${total === 1 ? "" : "s"} queued from workbook`);
+    rows += ev("ok", nowClock(-27), "Connecting to cloud browser");
+    rows += ev("ok", nowClock(-24), `Opened website for record 1 · ${first.lic}`, `${first.board} · ${first.host}`);
+    if (done < total) {
+      rows += ev("cur", nowClock(), "Verifying record", `Record ${done + 1} of ${total} · ${first.lic}`);
+      rows += ev("", "—", "Verification completed", `Records ${Math.min(done + 2, total)}–${total} pending`, true);
     } else {
-      batchProgress.innerHTML = "";
-      const subject = state.method === "license" ? state._lic : ((state._fn || "") + " " + (state._ln || "")).trim();
-      let rows = "";
-      rows += ev("ok", nowClock(-6), "Verification run started", `${state.method === "license" ? "License number" : "Name"}: ${subject}`);
-      rows += ev("ok", nowClock(-4), "Connecting to cloud browser");
-      rows += ev("ok", nowClock(-2), "Official licensing website opened", host);
-      rows += ev("cur", nowClock(), "Searching official source", "Locating matching license record");
-      rows += ev("", "—", "Source evidence captured", "", true);
-      activityBody.innerHTML = `<div class="timeline" role="log" tabindex="0" aria-label="Current run activity">${rows}</div>`;
+      rows += ev("ok", nowClock(), "Verification completed", `${total} of ${total} records processed · ${sc.websites.length} website${sc.websites.length === 1 ? "" : "s"}`);
     }
+    activityBody.innerHTML = `<div class="timeline" role="log" tabindex="0" aria-label="Current run activity">${rows}</div>`;
   }
 
   function renderStoppedActivity() {
@@ -450,26 +314,24 @@
     activityBody.innerHTML = `
       <div class="timeline" role="log" tabindex="0" aria-label="Current run activity">
         ${ev("ok", nowClock(-4), "Verification run started")}
-        ${ev("ok", nowClock(-2), "Official licensing website opened", hostOf(urlInput.value))}
+        ${ev("ok", nowClock(-2), "Connecting to cloud browser")}
         ${ev("err", nowClock(), "Verification stopped by user", "The run was cancelled before completion. No result was recorded.")}
       </div>`;
   }
 
   function renderCompletedActivity(run) {
-    const host = hostOf(urlInput.value);
     setStatus("Completed", "done", false);
     batchProgress.innerHTML = "";
     let rows = "";
-    rows += ev("ok", nowClock(-70), "Verification run started", run.activityStart);
-    rows += ev("ok", nowClock(-67), "Connecting to cloud browser");
-    rows += ev("ok", nowClock(-65), "Official licensing website opened", host);
-    (run.activityEvents || []).forEach((e, i) => { rows += ev(e.cls, nowClock(-40 + i * 8), e.desc, e.sub); });
-    rows += ev("ok", nowClock(), "Verification completed", run.activityEnd);
+    rows += ev("ok", nowClock(-60), "Verification run started", `${run.recordCount} record${run.recordCount === 1 ? "" : "s"} queued from workbook`);
+    rows += ev("ok", nowClock(-57), "Connecting to cloud browser");
+    (run.activityEvents || []).forEach((e, i) => { rows += ev(e.cls, nowClock(-45 + i * 7), e.desc, e.sub); });
+    rows += ev("ok", nowClock(), "Verification completed", `${run.recordCount} of ${run.recordCount} records processed · ${run.websites.length} website${run.websites.length === 1 ? "" : "s"}`);
     activityBody.innerHTML = `<div class="timeline" role="log" tabindex="0" aria-label="Current verification activity">${rows}</div>`;
   }
 
   /* ============================================================
-     RESULTS
+     RESULTS (single run list; records of all kinds within a run)
      ============================================================ */
   function applyCounters(run) {
     run.records.forEach((o) => {
@@ -487,24 +349,15 @@
     setStatVal("#sumDisc", c.disc, "err");
     setStatVal("#sumReview", c.review, "warn");
 
-    const lookupRuns = state.runs.filter((r) => r.category === "lookup");
-    const compareRuns = state.runs.filter((r) => r.category === "compare");
-    $("#cntLookup").textContent = lookupRuns.length;
-    $("#cntCompare").textContent = compareRuns.length;
     $("#resSub").textContent = `Current session · ${state.runs.length} verification run${state.runs.length === 1 ? "" : "s"}`;
 
     const hasRuns = state.runs.length > 0;
-    $("#pills").hidden = !hasRuns;
     $("#emptyRes").hidden = hasRuns;
-    $("#downloadBtn").disabled = !hasRuns;
     $("#clearBtn").disabled = !hasRuns;
 
-    const lookupEl = $("#runsLookup"), compareEl = $("#runsCompare");
-    lookupEl.innerHTML = lookupRuns.map((r, i) => runAccordion(r, state.tab === "lookup" && i === 0)).join("");
-    compareEl.innerHTML = compareRuns.map((r, i) => runAccordion(r, state.tab === "compare" && i === 0)).join("");
-
-    lookupEl.hidden = !(hasRuns && state.tab === "lookup");
-    compareEl.hidden = !(hasRuns && state.tab === "compare");
+    const runsEl = $("#runs");
+    runsEl.innerHTML = state.runs.map((r, i) => runAccordion(r, i === 0)).join("");
+    runsEl.hidden = !hasRuns;
 
     wireAccordions();
   }
@@ -515,15 +368,23 @@
     el.className = "stat-v" + (n > 0 ? " has" + (cls ? " " + cls : "") : "");
   }
 
+  // Source metadata: distinct websites across the run's records.
+  // Multiple distinct hosts → "Multiple websites"; exactly one → the hostname.
+  function sourceCell(websites) {
+    if (!websites || websites.length === 0) return `<span class="src">${ICON.globe}<span class="mono">—</span></span>`;
+    if (websites.length > 1) return `<span class="src">${ICON.globe}Multiple websites</span>`;
+    return `<span class="src">${ICON.globe}<span class="mono">${esc(websites[0])}</span></span>`;
+  }
+
   function runAccordion(run, expanded) {
     return `
       <div class="run">
-        <button type="button" class="run-head" aria-expanded="${expanded ? "true" : "false"}" data-run="${run.id}">
+        <button type="button" class="run-head" aria-expanded="${expanded ? "true" : "false"}">
           ${ICON.chev}
           <span class="run-id">${esc(run.id)}</span>
           <span class="run-info">
-            <span><span class="k">${esc(run.methodLabel)}</span> ${run.methodValue}</span>
-            <span class="src">${ICON.globe}<span class="mono">${esc(run.host)}</span></span>
+            <span><span class="k">Excel</span> ${esc(run.file)}</span>
+            ${sourceCell(run.websites)}
             <span><span class="k">Started</span> ${esc(run.started)}</span>
           </span>
           <span class="run-meta">${run.metaTags}</span>
@@ -541,12 +402,12 @@
         if (body) body.hidden = open;
       });
     });
-    // "View Details" buttons toggle inline detail rows
+    // "View Details" toggles inline detail rows
     $$("[data-toggle-detail]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const row = document.getElementById(btn.getAttribute("data-toggle-detail"));
         if (!row) return;
-        const open = row.hasAttribute("hidden") ? false : true;
+        const open = !row.hasAttribute("hidden");
         if (open) { row.setAttribute("hidden", ""); btn.setAttribute("aria-expanded", "false"); }
         else { row.removeAttribute("hidden"); btn.setAttribute("aria-expanded", "true"); }
       });
@@ -555,15 +416,6 @@
     $$("[data-screenshot]").forEach((btn) => btn.addEventListener("click", () => openModal(btn.getAttribute("data-screenshot"))));
   }
 
-  // tab (pill) switching
-  $$("#pills .pill").forEach((pill) => {
-    pill.addEventListener("click", () => {
-      state.tab = pill.dataset.tab;
-      $$("#pills .pill").forEach((p) => p.setAttribute("aria-selected", p === pill));
-      renderResults();
-    });
-  });
-
   $("#clearBtn").addEventListener("click", () => {
     if (!state.runs.length) return;
     state.runs = [];
@@ -571,23 +423,6 @@
     state.counters = { processed: 0, success: 0, disc: 0, review: 0 };
     renderResults();
     renderIdleActivity();
-  });
-
-  $("#downloadBtn").addEventListener("click", () => {
-    // Simulated export of the current session's runs (sample data).
-    const payload = {
-      _note: "SIMULATED sample data generated by the License Verification POC. Not a real verification record.",
-      generatedAt: new Date().toISOString(),
-      website: urlInput.value || null,
-      summary: state.counters,
-      runs: state.runs.map((r) => ({ id: r.id, category: r.category, method: r.methodLabel, value: r.plainValue, host: r.host, outcomes: r.records }))
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = "license-verification-session-sample.json";
-    document.body.appendChild(a); a.click(); a.remove();
-    URL.revokeObjectURL(a.href);
   });
 
   /* ============================================================
@@ -604,67 +439,78 @@
   $("#modal").addEventListener("click", (e) => { if (e.target === $("#modal")) closeModal(); });
 
   /* ============================================================
-     ============  SIMULATED VERIFICATION (sample data)  ========
-     Everything below produces illustrative sample results so the
-     populated UI states can be reviewed. Replace `simulate()`
-     with real backend calls returning the same run-object shape:
-       { category:'lookup'|'compare', methodLabel, methodValue(html),
-         plainValue, host, started, metaTags(html), body(html),
-         records:[outcome...], activityStart/End/Events }
+     ================  SIMULATED SAMPLE RUNS  ===================
+     Each builder returns one run object representing a processed
+     .xlsx workbook. Shape (what a real backend run must provide):
+       { file, websites:[host,...], recordCount, records:[outcome],
+         records0:{name,lic,board,host}, started, metaTags(html),
+         body(html), activityEvents:[{cls,desc,sub}] }
      outcome ∈ 'success' | 'discrepancy' | 'review'
+     `websites` is the DISTINCT set of per-record source hosts — the
+     run header derives "Multiple websites" vs a single hostname from
+     it, never from the row count. The rotation keeps every approved
+     populated state reviewable without live verification.
      ============================================================ */
-  const SAMPLE = {
-    batchRecords: [
-      { name: "Jane Smith", lic: "RN123456", note: "Expiration date differs" },
-      { name: "Robert Chen", lic: "RN889201", note: "All comparable fields matched" },
-      { name: "Maria Alvarez", lic: "RN447120", note: "All comparable fields matched" },
-      { name: "David Okoro", lic: "LPN203755", note: "All comparable fields matched" },
-      { name: "Susan Park", lic: "RN771004", note: "All comparable fields matched" }
-    ]
-  };
-
-  function simulate() {
-    const host = hostOf(urlInput.value);
-    const started = startedLabel();
-    if (state.method === "excel") return scenarioBatch(host, started);
-    if (state.method === "name") return scenarioMultiple(host, started);
-    // license — outcome keyed off the entered number (documented in README)
-    const lic = (state._lic || "").trim();
-    if (/000/.test(lic)) return scenarioNotFound(host, started, lic);
-    if (/timeout/i.test(lic)) return scenarioTechFailure(host, started, lic);
-    if (/captcha|block/i.test(lic)) return scenarioNeedsReview(host, started, lic);
-    return scenarioRecordFound(host, started, lic);
-  }
+  const NCBON = "licensing.ncbon.portal.example";
+  const TXBON = "bon.texas.portal.example";
+  const STATE_PORTAL = "bon.state-portal.example";
 
   function tag(cls, text) { return `<span class="tag ${cls}">${esc(text)}</span>`; }
+  const matchCell = () => `<td class="res res-match"><span class="cell-ic">${ICON.check}Match</span></td>`;
 
-  /* ---- Scenario: Excel batch → Detailed Verification (compare) ---- */
-  function scenarioBatch(host, started) {
-    const detailId = "det-" + Date.now();
+  // shared Source Evidence block
+  function evidence(host, path, board) {
+    const url = host + (path || "");
+    const foot = url + " · captured " + stamp();
+    return `
+      <div class="evid">
+        <div class="evid-h">Source evidence</div>
+        <div class="evid-g">
+          ${board ? `<div class="evid-i"><span class="k">Official source</span><span class="v">${esc(board)}</span></div>` : ""}
+          <div class="evid-i"><span class="k">Official Licensing Website</span><span class="v">${esc(url)}</span></div>
+          <div class="evid-i"><span class="k">Verification Timestamp</span><span class="v">${esc(stamp())}</span></div>
+        </div>
+        <div class="evid-act">
+          <button type="button" class="btn ghost">${ICON.extlink}Open Official Website</button>
+          <button type="button" class="btn ghost" data-screenshot="${esc(foot)}">${ICON.image}View Captured Screenshot</button>
+        </div>
+        <p class="evid-note">${ICON.imageSm}Screenshot captured automatically during verification.</p>
+      </div>`;
+  }
+
+  /* ---- Scenario 1: mixed workbook → one run, multiple websites ----
+     Contains comparison rows (claimed info) and lookup-only rows,
+     shown together in one table (no result-type tabs). */
+  function scenarioMixedBatch() {
+    const jane = "det-" + Math.random().toString(36).slice(2, 8);
+    const daniel = "det-" + Math.random().toString(36).slice(2, 8);
     const body = `
+      <p class="hint" style="margin:10px 0">This workbook mixes rows with claimed information (field comparison) and rows with search criteria only (official-source lookup). All records are shown together below.</p>
       <div class="tbl scroll">
         <table>
           <thead><tr><th>Full Name</th><th>License Number</th><th>License Type</th><th>License Status</th><th>Verification Outcome</th><th></th></tr></thead>
           <tbody>
-            <tr><td class="name">Jane Smith</td><td class="num">RN123456</td><td>Registered Nurse</td><td>${tag("ok","Active")}</td><td>${tag("err","Discrepancy Found")}</td><td><button type="button" class="linkbtn" aria-expanded="false" data-toggle-detail="${detailId}">View Details</button></td></tr>
-            <tr id="${detailId}" hidden><td colspan="6" style="padding:0;background:transparent">${janeDetail(host)}</td></tr>
+            <tr><td class="name">Jane Smith</td><td class="num">RN123456</td><td>Registered Nurse</td><td>${tag("ok","Active")}</td><td>${tag("err","Discrepancy Found")}</td><td><button type="button" class="linkbtn" aria-expanded="false" data-toggle-detail="${jane}">View Details</button></td></tr>
+            <tr id="${jane}" hidden><td colspan="6" class="detail-cell">${janeDetail()}</td></tr>
             <tr><td class="name">Robert Chen</td><td class="num">RN889201</td><td>Registered Nurse</td><td>${tag("ok","Active")}</td><td>${tag("ok","Verified")}</td><td><span class="mini">No discrepancies</span></td></tr>
             <tr><td class="name">Maria Alvarez</td><td class="num">RN447120</td><td>Registered Nurse</td><td>${tag("ok","Active")}</td><td>${tag("ok","Verified")}</td><td><span class="mini">No discrepancies</span></td></tr>
-            <tr><td class="name">David Okoro</td><td class="num">LPN203755</td><td>Licensed Practical Nurse</td><td>${tag("neutral","Expired")}</td><td>${tag("ok","Verified")}</td><td><span class="mini">No discrepancies</span></td></tr>
+            <tr><td class="name">Daniel Whitfield</td><td class="num">RN559876</td><td>Registered Nurse</td><td>${tag("ok","Active")}</td><td>${tag("ok","Record Found")}</td><td><button type="button" class="linkbtn" aria-expanded="false" data-toggle-detail="${daniel}">View Details</button></td></tr>
+            <tr id="${daniel}" hidden><td colspan="6" class="detail-cell">${danielDetail()}</td></tr>
             <tr><td class="name">Susan Park</td><td class="num">RN771004</td><td>Registered Nurse</td><td>${tag("ok","Active")}</td><td>${tag("ok","Verified")}</td><td><span class="mini">No discrepancies</span></td></tr>
           </tbody>
         </table>
       </div>`;
     return {
-      category: "compare",
-      methodLabel: "Excel", methodValue: "sample_batch.xlsx", plainValue: "sample_batch.xlsx",
-      host, started,
-      metaTags: `<span class="mini">5 records · 5 shown</span>${tag("warn","1 discrepancy")}${tag("ok","Completed")}`,
-      body,
+      file: "nc_rn_batch_2026-12.xlsx",
+      websites: [NCBON, TXBON, STATE_PORTAL],
+      recordCount: 5,
       records: ["discrepancy", "success", "success", "success", "success"],
-      activityStart: "5 records queued from workbook",
-      activityEnd: "5 of 5 records processed",
+      records0: { name: "Jane Smith", lic: "RN123456", board: "NC Board of Nursing", host: NCBON },
+      started: startedLabel(),
+      metaTags: `<span class="mini">5 records</span>${tag("warn","1 discrepancy")}${tag("ok","Completed")}`,
+      body,
       activityEvents: [
+        { cls: "ok", desc: "Opened website for record 1 · RN123456", sub: `NC Board of Nursing · ${NCBON}` },
         { cls: "ok", desc: "Matching license record found", sub: "Record 1 of 5 · RN123456" },
         { cls: "ok", desc: "Comparing submitted fields" },
         { cls: "warn", desc: "Discrepancy identified", sub: "Expiration date differs for RN123456" },
@@ -673,8 +519,7 @@
     };
   }
 
-  function janeDetail(host) {
-    const m = (label) => `<td class="res res-match"><span class="cell-ic">${ICON.check}Match</span></td>`;
+  function janeDetail() {
     return `
       <div class="detail">
         <div class="idrow">
@@ -695,16 +540,16 @@
           <table>
             <thead><tr><th>Field</th><th>Claimed Information</th><th>Official Source</th><th>Result</th></tr></thead>
             <tbody>
-              <tr><td>Full Name</td><td>Jane Smith</td><td>Jane Smith</td>${m()}</tr>
+              <tr><td>Full Name</td><td>Jane Smith</td><td>Jane Smith</td>${matchCell()}</tr>
               <tr><td>Date of Birth</td><td>—</td><td>—</td><td class="res res-np">Not on Source</td></tr>
-              <tr><td>License Type</td><td>Registered Nurse</td><td>Registered Nurse</td>${m()}</tr>
-              <tr><td>Governing Agency</td><td>NC Board of Nursing</td><td>NC Board of Nursing</td>${m()}</tr>
-              <tr><td>License Number</td><td class="num">RN123456</td><td class="num">RN123456</td>${m()}</tr>
-              <tr><td>Issuing State</td><td>NC</td><td>NC</td>${m()}</tr>
+              <tr><td>License Type</td><td>Registered Nurse</td><td>Registered Nurse</td>${matchCell()}</tr>
+              <tr><td>Governing Agency</td><td>NC Board of Nursing</td><td>NC Board of Nursing</td>${matchCell()}</tr>
+              <tr><td>License Number</td><td class="num">RN123456</td><td class="num">RN123456</td>${matchCell()}</tr>
+              <tr><td>Issuing State</td><td>NC</td><td>NC</td>${matchCell()}</tr>
               <tr class="mismatch"><td>Expiration Date</td><td class="num">06/30/2027</td><td class="num">06/30/2028</td><td class="res res-mis"><span class="cell-ic">${ICON.cross}Mismatch</span></td></tr>
-              <tr><td>License Status</td><td>Active</td><td>Active</td>${m()}</tr>
+              <tr><td>License Status</td><td>Active</td><td>Active</td>${matchCell()}</tr>
               <tr><td>Original Issuing Date</td><td>—</td><td class="num">07/01/2020</td><td class="res res-np">Not Provided</td></tr>
-              <tr><td>Disciplinary Actions</td><td>No</td><td>No</td>${m()}</tr>
+              <tr><td>Disciplinary Actions</td><td>No</td><td>No</td>${matchCell()}</tr>
               <tr><td>Multistate Privilege</td><td>—</td><td>Yes</td><td class="res res-np">Not Provided</td></tr>
             </tbody>
           </table>
@@ -713,23 +558,21 @@
           <span class="lab">Comments &amp; discrepancies</span>
           Expiration date discrepancy identified. The submitted expiration date is <b>06/30/2027</b>, while the official source reports <b>06/30/2028</b>. All other comparable fields matched.
         </div>
-        ${evidence(host, "/verify/RN123456")}
+        ${evidence(NCBON, "/verify/RN123456", "NC Board of Nursing")}
       </div>`;
   }
 
-  /* ---- Scenario: license lookup → Record Found (lookup) ---- */
-  function scenarioRecordFound(host, started, lic) {
-    const num = lic || "RN559876";
-    const body = `
+  function danielDetail() {
+    return `
       <div class="detail">
         <div class="idrow">
           <div>
             <div class="nm">Daniel Whitfield</div>
-            <div class="meta"><span>License ${esc(num)}</span><span>Registered Nurse</span><span>Issuing State NC</span></div>
+            <div class="meta"><span>License RN559876</span><span>Registered Nurse</span><span>Issuing State NC</span></div>
           </div>
           ${tag("ok","Record Found")}
         </div>
-        <p class="hint" style="margin:12px 0 2px">No additional claimed information was supplied, so no field comparison was performed. The official source record is shown below.</p>
+        <p class="hint" style="margin:12px 0 2px">This row contained only a license number, so no field comparison was performed. The official source record is shown below.</p>
         <div class="sechead">Official source details</div>
         <div class="tbl scroll">
           <table>
@@ -739,7 +582,7 @@
               <tr><td>Date of Birth</td><td class="res-np">Not Available</td></tr>
               <tr><td>License Type</td><td>Registered Nurse</td></tr>
               <tr><td>Governing Agency</td><td>NC Board of Nursing</td></tr>
-              <tr><td>License Number</td><td class="num">${esc(num)}</td></tr>
+              <tr><td>License Number</td><td class="num">RN559876</td></tr>
               <tr><td>Issuing State</td><td>NC</td></tr>
               <tr><td>Expiration Date</td><td class="num">10/31/2027</td></tr>
               <tr><td>License Status</td><td>${tag("ok","Active")}</td></tr>
@@ -753,51 +596,36 @@
           <span class="lab">Comments</span>
           License record found on the official source. No additional claimed information was supplied for field comparison.
         </div>
-        ${evidence(host, "/verify/" + num)}
+        ${evidence(NCBON, "/verify/RN559876")}
       </div>`;
-    return {
-      category: "lookup",
-      methodLabel: "License No.", methodValue: `<span class="mono">${esc(num)}</span>`, plainValue: num,
-      host, started,
-      metaTags: `<span class="mini">1 record</span>${tag("ok","Record Found")}`,
-      body,
-      records: ["success"],
-      activityStart: `License number: ${num}`,
-      activityEnd: "1 record found",
-      activityEvents: [
-        { cls: "ok", desc: "Matching license record found", sub: num },
-        { cls: "ok", desc: "Source evidence captured" }
-      ]
-    };
   }
 
-  /* ---- Scenario: name search → Multiple matches / Needs Review (lookup) ---- */
-  function scenarioMultiple(host, started) {
-    const name = ((state._fn || "Jennifer") + " " + (state._ln || "Lee")).trim();
+  /* ---- Scenario 2: name row → multiple candidate matches (needs review) ---- */
+  function scenarioMultiple() {
     const body = `
       <div class="callout warn">
         <span class="ic">${ICON.warn.replace('width="12" height="12"','width="18" height="18"')}</span>
-        <div><span class="lab">Further identification required</span>This name returned 3 candidate records. Identity has not been conclusively established — review the candidates below and confirm the correct record. The first match is not presented as the confirmed individual.</div>
+        <div><span class="lab">Further identification required</span>A workbook row (name: Jennifer Lee) returned 3 candidate records. Identity has not been conclusively established — review the candidates below and confirm the correct record. The first match is not presented as the confirmed individual.</div>
       </div>
       <div class="tbl scroll">
         <table>
           <thead><tr><th>Full Name</th><th>License Number</th><th>License Type</th><th>Issuing State</th><th>Expiration</th><th>Status</th></tr></thead>
           <tbody>
-            <tr><td class="name">${esc(name)}</td><td class="num">RN300218</td><td>Registered Nurse</td><td>NC</td><td class="num">04/30/2028</td><td>${tag("ok","Active")}</td></tr>
-            <tr><td class="name">${esc(name)}</td><td class="num">RN415677</td><td>Registered Nurse</td><td>NC</td><td class="num">09/30/2025</td><td>${tag("neutral","Expired")}</td></tr>
-            <tr><td class="name">${esc(name)}</td><td class="num">LPN118904</td><td>Licensed Practical Nurse</td><td>NC</td><td class="num">01/31/2027</td><td>${tag("ok","Active")}</td></tr>
+            <tr><td class="name">Jennifer A. Lee</td><td class="num">RN300218</td><td>Registered Nurse</td><td>NC</td><td class="num">04/30/2028</td><td>${tag("ok","Active")}</td></tr>
+            <tr><td class="name">Jennifer M. Lee</td><td class="num">RN415677</td><td>Registered Nurse</td><td>NC</td><td class="num">09/30/2025</td><td>${tag("neutral","Expired")}</td></tr>
+            <tr><td class="name">Jennifer Lee</td><td class="num">LPN118904</td><td>Licensed Practical Nurse</td><td>NC</td><td class="num">01/31/2027</td><td>${tag("ok","Active")}</td></tr>
           </tbody>
         </table>
       </div>`;
     return {
-      category: "lookup",
-      methodLabel: "Name", methodValue: `&ldquo;${esc(name)}&rdquo;`, plainValue: name,
-      host, started,
+      file: "name_match_batch.xlsx",
+      websites: [NCBON],
+      recordCount: 1,
+      records: ["review"],
+      records0: { name: "Jennifer Lee", lic: "name search", board: "NC Board of Nursing", host: NCBON },
+      started: startedLabel(),
       metaTags: `<span class="mini">3 matches</span>${tag("warn","Multiple Matches")}`,
       body,
-      records: ["review"],
-      activityStart: `Name: ${name}`,
-      activityEnd: "3 candidate records returned",
       activityEvents: [
         { cls: "warn", desc: "Multiple matching records found", sub: "3 candidates — identity not conclusively established" },
         { cls: "ok", desc: "Source evidence captured" }
@@ -805,35 +633,8 @@
     };
   }
 
-  /* ---- Scenario: Record Not Found (lookup) ---- */
-  function scenarioNotFound(host, started, lic) {
-    const num = lic || "RN000999";
-    const body = `
-      <div class="callout muted">
-        <span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4-4M8 11h6" stroke-linecap="round"/></svg></span>
-        <div><span class="lab">No matching record returned</span>No license record matched the submitted information on the official source. Confirm the license number and licensing website, then try again.</div>
-      </div>
-      <div class="kv">
-        <div class="i"><span class="k">Submitted license number</span><span class="v">${esc(num)}</span></div>
-        <div class="i"><span class="k">Searched source</span><span class="v">${esc(host)}</span></div>
-        <div class="i"><span class="k">Attempted</span><span class="v">${esc(stamp())}</span></div>
-      </div>`;
-    return {
-      category: "lookup",
-      methodLabel: "License No.", methodValue: `<span class="mono">${esc(num)}</span>`, plainValue: num,
-      host, started,
-      metaTags: tag("neutral", "Not Found"),
-      body,
-      records: ["review"],
-      activityStart: `License number: ${num}`,
-      activityEnd: "No matching record returned",
-      activityEvents: [{ cls: "warn", desc: "No matching record found", sub: num }]
-    };
-  }
-
-  /* ---- Scenario: Needs Review — access restricted / CAPTCHA (lookup) ---- */
-  function scenarioNeedsReview(host, started, lic) {
-    const num = lic || "RN662130";
+  /* ---- Scenario 3: access challenge / CAPTCHA → needs review (not invalid) ---- */
+  function scenarioNeedsReview() {
     const body = `
       <div class="callout warn">
         <span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3" stroke-linecap="round"/></svg></span>
@@ -843,25 +644,25 @@
         <div class="i"><span class="k">Outcome</span><span class="v">Verification Incomplete</span></div>
         <div class="i"><span class="k">License status</span><span class="v">Unknown</span></div>
         <div class="i"><span class="k">Last step reached</span><span class="v">Search form located</span></div>
+        <div class="i"><span class="k">Record</span><span class="v">RN662130</span></div>
         <div class="i"><span class="k">Attempted</span><span class="v">${esc(stamp())}</span></div>
       </div>
       <div class="run-acts"><button type="button" class="btn ghost">Retry verification</button><button type="button" class="btn ghost">Flag for manual review</button></div>`;
     return {
-      category: "lookup",
-      methodLabel: "License No.", methodValue: `<span class="mono">${esc(num)}</span>`, plainValue: num,
-      host, started,
+      file: "captcha_batch.xlsx",
+      websites: [STATE_PORTAL],
+      recordCount: 1,
+      records: ["review"],
+      records0: { name: "Record RN662130", lic: "RN662130", board: "State Board of Nursing", host: STATE_PORTAL },
+      started: startedLabel(),
       metaTags: tag("warn", "Needs Review"),
       body,
-      records: ["review"],
-      activityStart: `License number: ${num}`,
-      activityEnd: "Verification incomplete — needs review",
       activityEvents: [{ cls: "warn", desc: "Access challenge encountered", sub: "CAPTCHA / access challenge blocked automation" }]
     };
   }
 
-  /* ---- Scenario: Technical failure — website unavailable (lookup) ---- */
-  function scenarioTechFailure(host, started, lic) {
-    const num = lic || "RN774510";
+  /* ---- Scenario 4: technical failure — website unavailable (not invalid) ---- */
+  function scenarioTechFailure() {
     const body = `
       <div class="callout err">
         <span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
@@ -871,45 +672,54 @@
         <div class="i"><span class="k">Outcome</span><span class="v">Verification Incomplete</span></div>
         <div class="i"><span class="k">Error</span><span class="v">Source timeout after 60s</span></div>
         <div class="i"><span class="k">License status</span><span class="v">Unknown</span></div>
+        <div class="i"><span class="k">Record</span><span class="v">RN774510</span></div>
         <div class="i"><span class="k">Attempted</span><span class="v">${esc(stamp())}</span></div>
       </div>
       <div class="run-acts"><button type="button" class="btn ghost">Retry verification</button></div>`;
     return {
-      category: "lookup",
-      methodLabel: "License No.", methodValue: `<span class="mono">${esc(num)}</span>`, plainValue: num,
-      host, started,
+      file: "timeout_batch.xlsx",
+      websites: [STATE_PORTAL],
+      recordCount: 1,
+      records: ["review"],
+      records0: { name: "Record RN774510", lic: "RN774510", board: "State Board of Nursing", host: STATE_PORTAL },
+      started: startedLabel(),
       metaTags: tag("err", "Failed"),
       body,
-      records: ["review"],
-      activityStart: `License number: ${num}`,
-      activityEnd: "Technical failure — source unavailable",
       activityEvents: [{ cls: "err", desc: "Source did not respond", sub: "Connection timed out after 60s" }]
     };
   }
 
-  /* ---- shared: Source Evidence block ---- */
-  function evidence(host, path) {
-    const url = host + (path || "");
-    const foot = url + " · captured " + stamp();
-    return `
-      <div class="evid">
-        <div class="evid-h">Source evidence</div>
-        <div class="evid-g">
-          <div class="evid-i"><span class="k">Official Licensing Website</span><span class="v">${esc(url)}</span></div>
-          <div class="evid-i"><span class="k">Verification Timestamp</span><span class="v">${esc(stamp())}</span></div>
-        </div>
-        <div class="evid-act">
-          <button type="button" class="btn ghost">${ICON.extlink}Open Official Website</button>
-          <button type="button" class="btn ghost" data-screenshot="${esc(foot)}">${ICON.image}View Captured Screenshot</button>
-        </div>
-        <p class="evid-note">${ICON.imageSm}Screenshot captured automatically during verification.</p>
+  /* ---- Scenario 5: record not found ---- */
+  function scenarioNotFound() {
+    const body = `
+      <div class="callout muted">
+        <span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4-4M8 11h6" stroke-linecap="round"/></svg></span>
+        <div><span class="lab">No matching record returned</span>No license record matched the submitted information on the official source. Confirm the license number and licensing website, then try again.</div>
+      </div>
+      <div class="kv">
+        <div class="i"><span class="k">Submitted license number</span><span class="v">RN000999</span></div>
+        <div class="i"><span class="k">Searched source</span><span class="v">${esc(NCBON)}</span></div>
+        <div class="i"><span class="k">Attempted</span><span class="v">${esc(stamp())}</span></div>
       </div>`;
+    return {
+      file: "notfound_batch.xlsx",
+      websites: [NCBON],
+      recordCount: 1,
+      records: ["review"],
+      records0: { name: "Record RN000999", lic: "RN000999", board: "NC Board of Nursing", host: NCBON },
+      started: startedLabel(),
+      metaTags: tag("neutral", "Not Found"),
+      body,
+      activityEvents: [{ cls: "warn", desc: "No matching record found", sub: "RN000999" }]
+    };
   }
 
+  const SCENARIOS = [scenarioMixedBatch, scenarioMultiple, scenarioNeedsReview, scenarioTechFailure, scenarioNotFound];
+
   /* ============================================================
-     BOOT
+     BOOT (clean, genuine empty state)
      ============================================================ */
-  renderMethodFields();
+  renderUpload();
   renderActions();
   renderIdleActivity();
   renderResults();
