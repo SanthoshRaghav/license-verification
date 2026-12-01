@@ -1,0 +1,5 @@
+# Minimal Phase 2 backend runtime dependencies.
+# Tested with Python 3.13.15.
+fastapi==0.165.0
+uvicorn==0.55.0
+python-dotenv==1.2.4

@@ -4,10 +4,11 @@ Automated license lookup and verification. A compact, enterprise-style web
 interface for verifying professional licenses against official licensing
 websites.
 
-> **Prototype / UI only.** This phase is a frontend implementation of the
-> approved design. Every result shown is **simulated sample data** for design
-> review — there is no backend, no Excel parsing, and no live website
-> verification. The app opens in a clean, genuine empty state.
+> **Prototype.** The UI shows **simulated sample data** for design review.
+> Phase 2 adds a minimal Python backend foundation — static serving,
+> configuration and a health endpoint — but there is still **no live website
+> verification**, no Excel parsing and no provider integration. The app opens
+> in a clean, genuine empty state.
 
 Although the initial POC references healthcare licensing sources, the
 application is **profession-neutral**: it verifies any professional license,
@@ -17,39 +18,109 @@ returned by a source — they are not UI labels.
 
 ## Tech stack
 
-- HTML5, CSS3, Vanilla JavaScript only
-- No frameworks, no bundlers, no Tailwind, no Node/npm, no TypeScript
-- Runs directly on Python's built-in HTTP server — no build step
+- **Frontend:** HTML5, CSS3, Vanilla JavaScript only. No frameworks, no
+  bundlers, no Tailwind, no Node/npm, no TypeScript, no build step.
+- **Backend (Phase 2):** Python 3.11+, FastAPI, Uvicorn, python-dotenv.
+  Serves the frontend and exposes a health endpoint only.
 
 ## Project structure
 
 ```
 license-verification/
 ├── frontend/
-│   ├── index.html     # app shell / markup
+│   ├── index.html      # app shell / markup
 │   ├── style.css       # design system, light + dark themes, responsive
 │   └── script.js       # UI behavior + clearly-marked simulated data
+├── backend/
+│   ├── __init__.py
+│   ├── main.py         # FastAPI app, health route, static serving
+│   ├── config.py       # explicit, file-relative environment loading
+│   └── .env.example    # non-secret template (BROWSER_PROVIDER)
+├── requirements.txt
 ├── .gitignore
 └── README.md
 ```
+
+Local-only `backend/.env` and `.venv/` are ignored by Git.
 
 ## Run locally
 
 From the project root:
 
 ```bash
-python3 -m http.server 8000 --directory frontend
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
 Then open:
 
 ```
-http://localhost:8000
+http://127.0.0.1:8000/
+http://127.0.0.1:8000/api/health
 ```
 
-No `npm install` or build command is required.
+If port 8000 is occupied, use `--port 8001` instead. No Node/npm or build
+command is required. The old frontend-only command
+(`python3 -m http.server 8000 --directory frontend`) still works for pure UI
+review but does not provide the API.
 
-## Features implemented
+## Backend configuration
+
+Configuration is loaded explicitly by `backend/config.py`:
+
+- The `.env` path is resolved relative to `config.py` (`backend/.env`), not the
+  current working directory.
+- Existing process environment variables take precedence over the local file.
+- If `BROWSER_PROVIDER` is absent, the documented default is `browserless`.
+- Explicit empty values and unsupported provider names raise a clear
+  `ConfigurationError` at startup.
+- Only `browserless` is recognised in Phase 2. It is **not** implemented:
+  no provider code, credentials or browser calls exist yet.
+
+Copy the template if you want a local override:
+
+```bash
+cp backend/.env.example backend/.env
+```
+
+### Health endpoint
+
+`GET /api/health` returns HTTP 200:
+
+```json
+{
+  "status": "ok",
+  "browser_provider": "browserless",
+  "provider_ready": false
+}
+```
+
+This reports server liveness and configuration only. `provider_ready` is
+always `false` in Phase 2 and does **not** mean verification is operational.
+
+## Phase 2 architecture
+
+```
+Browser
+  |
+  | HTTP (one origin, one local server)
+  v
++---------------- Python / FastAPI ----------------+
+|                                                  |
+|  / and existing static assets --> frontend/      |
+|  /api/health ------------------> health handler  |
+|                                                  |
+|  backend/.env --> configuration loader           |
+|                   BROWSER_PROVIDER=browserless   |
++--------------------------------------------------+
+```
+
+Provider selection, browser adapters, verification logic, Excel parsing and
+session lifecycle are **future work (Phase 3+)** and are not implemented.
+
+## Features implemented (frontend)
 
 - **Light & dark themes** with a header toggle (choice remembered per browser).
 - **Verification input** — mandatory website URL plus three search methods:
@@ -92,15 +163,17 @@ reviewed:
 Technical failures and access challenges are always presented as *incomplete /
 needs review*, never as an invalid license.
 
-## Scope & limitations (this phase)
+## Scope & limitations
 
-- No Python backend, FastAPI, Browserless, real Excel parsing, live API calls,
-  database, or deployment.
+- The verification button still runs the frontend's `simulate()` function. It
+  does **not** call the backend and does not start a real verification.
+- No Browserless/provider calls, real Excel parsing, live API calls, database,
+  streaming, cancellation or deployment.
 - The Excel "browse file" control attaches a sample workbook; no file is read.
 - Download Results exports the current session's simulated runs as JSON, marked
   as sample data.
+- Evidence screenshots are placeholders.
 
 The JavaScript is intentionally straightforward so backend integration can be
-added later (e.g. in Zed Editor): replace the `simulate()` function in
-`script.js` with real calls that return the same run-object shape documented
-directly above it.
+added later: replace the `simulate()` function in `script.js` with real calls
+that return the same run-object shape documented directly above it.
