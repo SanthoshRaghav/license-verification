@@ -1,0 +1,52 @@
+# ---- Secrets & credentials ----
+.env
+.env.*
+*.pem
+*.key
+credentials.json
+secrets.*
+
+# ---- Python (future backend) ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ---- Client data & verification artifacts (never commit) ----
+*.xlsx
+*.xls
+*.csv
+/data/
+/uploads/
+/screenshots/
+/captures/
+/reports/
+*.screenshot.png
+verification-*.json
+
+# ---- Editor / IDE ----
+.vscode/
+.idea/
+*.swp
+*.swo
+.zed/
+
+# ---- OS metadata ----
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+desktop.ini
+
+# ---- Logs & temp ----
+*.log
+tmp/
+.cache/
