@@ -7,10 +7,27 @@ CDP-specific module directly.
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING, AsyncContextManager
+
+from ...automation.contract import BrowserAutomationError
 from ..contract import CleanupOutcome, ProbeOutcome, ProbeResult
 from .config import BrowserlessConfig, load_browserless_config
 from .contract import BrowserlessMethod
 from .selector import create_method
+
+if TYPE_CHECKING:
+    from ...automation.contract import BrowserSession
+
+
+@asynccontextmanager
+async def _unavailable_session(message: str):
+    raise BrowserAutomationError(
+        operation="connect",
+        code="configuration_error",
+        message=message,
+    )
+    yield  # pragma: no cover
 
 
 class BrowserlessProvider:
@@ -35,6 +52,16 @@ class BrowserlessProvider:
 
     def config_error(self) -> str | None:
         return self._config.error
+
+    def open_session(self) -> AsyncContextManager[BrowserSession]:
+        """Open one selected-method browser session or fail sanitized."""
+        if not self._config.ready:
+            return _unavailable_session(
+                self._config.error or "Browserless is not configured."
+            )
+
+        method = self._method or create_method(self._config.method, self._config)
+        return method.open_session()
 
     async def probe(self) -> ProbeResult:
         if not self._config.ready:

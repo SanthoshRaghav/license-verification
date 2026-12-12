@@ -6,8 +6,11 @@ websites.
 
 > **Prototype.** The UI shows **simulated sample data** for design review.
 > Phase 3 adds a provider-neutral backend diagnostic with a Browserless
-> adapter. There is still **no live license verification**, no Excel parsing
-> and no frontend API wiring. The app opens in a clean empty state.
+> adapter. Phase 4 Step 1 adds an offline Excel → website resolution →
+> Texas search-input validation pipeline. Step 2A adds a provider-independent
+> browser-session foundation and generic execution coordinator. There is still
+> **no live Texas search or license verification** and no frontend/API wiring
+> for prepared requests. The app opens in a clean empty state.
 
 Although the initial POC references healthcare licensing sources, the
 application is **profession-neutral**: it verifies any professional license,
@@ -23,6 +26,8 @@ returned by a source — they are not UI labels.
 - **Browserless method:** the `cdp` method uses Playwright's async API over
   the documented Browserless CDP WebSocket endpoint. No local browser
   binaries are needed for a remote connection.
+- **Excel parsing:** openpyxl, isolated from website adapters and the
+  Browserless provider.
 - **Tests:** Python `unittest` plus FastAPI's `TestClient` (test-only `httpx2`).
 
 ## Project structure
@@ -37,6 +42,23 @@ license-verification/
 │   ├── __init__.py
 │   ├── main.py                     # FastAPI app, health, Connection Test API, static serving
 │   ├── config.py                   # common config; provider-name validation
+│   ├── verification_requests.py    # Step 1 parser → resolver → Texas validator batch
+│   ├── verification_execution.py   # generic prepared-batch execution coordinator
+│   ├── automation/
+│   │   ├── __init__.py
+│   │   └── contract.py             # provider-independent browser session contract
+│   ├── excel/
+│   │   ├── __init__.py
+│   │   ├── models.py               # parsed workbook/row models
+│   │   └── parser.py               # generic workbook I/O and normalization
+│   ├── sites/
+│   │   ├── __init__.py
+│   │   ├── resolver.py             # offline URL → supported-site resolution
+│   │   └── texas_board/
+│   │       ├── __init__.py         # approved Texas URL/site constants
+│   │       └── validator.py        # Texas search-input rules
+│   ├── test_data/
+│   │   └── phase4_excel_parser_sample.xlsx  # optional local manual input (ignored)
 │   ├── .env.example                # non-secret common template
 │   └── providers/
 │       ├── __init__.py
@@ -135,7 +157,7 @@ does not mutate the process environment and does not communicate with
 |---|---|---|---|
 | `BROWSERLESS_API_KEY` | Yes for readiness/live probes | — | Browserless API token. Never commit it. |
 | `BROWSERLESS_METHOD` | No | `cdp` | Selects the Browserless method. Only `cdp` is implemented; empty, unknown, `bap` and `browserql` values are rejected. |
-| `BROWSERLESS_ENDPOINT` | No | `wss://production-sfo.browserless.io` | Exact approved CDP WebSocket endpoint. Must use `wss://`, port 443 (implicit or explicit) and the root path; no userinfo, query string or fragment. Do not put a token in this URL. |
+| `BROWSERLESS_ENDPOINT` | No | `wss://production-sfo.browserless.io/stealth` | Exact approved CDP WebSocket endpoint. Must use `wss://`, port 443 (implicit or explicit) and either the root path or `/stealth`; no userinfo, query string or fragment. Do not put a token in this URL. |
 
 Method selection is a second, Browserless-internal boundary. The outer
 provider selector chooses `browserless`, then the Browserless method selector
@@ -168,7 +190,7 @@ Policy:
 - No userinfo, IP literals, fragments, query strings, control characters,
   whitespace, backslashes or ambiguous authority syntax.
 - Port 443 only, implicit or explicit.
-- Empty path or `/` only.
+- Empty path, `/`, or `/stealth`.
 
 The token is appended by the client only after validation, using URL
 encoding. An invalid endpoint makes `provider_ready` false and makes the
@@ -290,8 +312,9 @@ Timeouts (code constants):
 | Overall connection test | 30 seconds |
 | Cleanup / driver stop | 10 seconds |
 
-No retries, fallback, CAPTCHA solving, proxies or license-site navigation are
-implemented.
+No retries, fallback, proxies or license-site navigation are implemented.
+A temporary Browserless automatic-CAPTCHA test path is enabled; see the
+Step 2A note below.
 
 ## API
 
@@ -353,10 +376,168 @@ HTTP mapping:
 | 502 | Upstream authentication, connection, navigation, cleanup or provider failure. |
 | 504 | Bounded timeout. |
 
+## Phase 4 Step 1 — Excel → website → Texas validation
+
+This step is offline data preparation only. It does not open a browser, call
+Browserless, navigate to a website, or claim any license-status outcome.
+
+Pipeline:
+
+1. `backend/excel/parser.py` reads the actual workbook, maps the approved
+   headers, normalizes cell text and preserves every source row number.
+2. `backend/sites/resolver.py` resolves each row's URL offline. Only the exact
+   approved Texas URL is accepted. Missing, malformed, unsafe or unsupported
+   URLs become row issues.
+3. `backend/sites/texas_board/validator.py` applies Texas search-input rules
+   and selects `LICENSE_NUMBER_SEARCH` or `NAME_SEARCH`.
+4. `backend/verification_requests.py` returns a `PreparedBatch` with one
+   `PreparedRow` per source Excel row.
+
+### Workbook schema
+
+| Website URL | First Name | Last Name | License Number | License Type |
+|---|---|---|---|---|
+| required | name part 1 | name part 2 | number search | required |
+
+An optional local development workbook is available at
+`backend/test_data/phase4_excel_parser_sample.xlsx` for manual execution. It
+is ignored by Git and is not required at runtime or application startup; the
+parser accepts any caller-provided workbook path. Cell text is trimmed and
+whitespace-collapsed; empty cells become `""`. Identifier text and case are
+preserved. Numeric Excel cells retain the best available value; leading zeros
+already discarded by Excel cannot be recovered.
+
+### Website resolution
+
+Approved URL: `https://txbn.boardsofnursing.org/licenselookup`, accepted with
+or without exactly one trailing slash. Both forms normalize to the canonical
+URL without the trailing slash.
+
+- Scheme/host case and surrounding whitespace are normalized.
+- HTTP downgrades, userinfo, malformed URLs and control characters are invalid.
+- Other hosts, lookalikes, subdomains, additional slash variants, arbitrary
+  paths, queries, fragments and explicit ports are unsupported.
+- The resolver is pure/offline; it never fetches or navigates.
+- Ohio is not implemented. Any other site is an `UNSUPPORTED_SITE` row issue.
+
+### Texas validation
+
+- License Type is required for both search methods.
+- If a License Number is present, `LICENSE_NUMBER_SEARCH` is preferred and
+  requires License Type. A missing type rejects the row; there is no fallback
+  to name search.
+- Otherwise, `NAME_SEARCH` requires First Name + Last Name + License Type.
+- Partial names, missing identifiers, missing URLs and unsupported sites are
+  explicit row issues. Every source row is retained in order.
+- License Type values are presence-checked only. Dropdown values and
+  abbreviations are not assumed to be verified; those belong to Step 2.
+
+### Expected result for the owner-provided workbook
+
+| Row | Status | Method / issue |
+|---|---|---|
+| 2 | VALID | NAME_SEARCH |
+| 3 | VALID | LICENSE_NUMBER_SEARCH |
+| 4 | VALID | LICENSE_NUMBER_SEARCH (number priority) |
+| 5 | INVALID_SEARCH_INPUT | `missing_last_name` |
+| 6 | INVALID_SEARCH_INPUT | `missing_license_type` |
+| 7 | MISSING_WEBSITE_URL | `missing_website_url` |
+| 8 | UNSUPPORTED_SITE | `unsupported_site` |
+| 9 | INVALID_SEARCH_INPUT | `missing_identifiers` |
+
+### Usage
+
+```python
+from backend.verification_requests import prepare_texas_search_batch
+
+batch = prepare_texas_search_batch(
+    "path/to/caller-provided-workbook.xlsx"
+)
+for row in batch.rows:
+    print(row.source_row_number, row.status, row.search_method, row.issues)
+```
+
+The prepared requests are not wired into the API or frontend. No browser,
+Browserless or network call is made by this step. The sample workbook path
+shown above is an optional local input, not a runtime requirement.
+
+## Phase 4 Step 2A — shared browser execution foundation
+
+Implemented:
+
+- `backend/automation/contract.py` defines a provider-independent
+  `BrowserSession` contract with navigation, title/content reads, input fill
+  and readback, dropdown selection, click, bounded wait, element presence and
+  screenshot operations.
+- Browser failures cross the handler boundary as sanitized
+  `BrowserAutomationError` values; raw Playwright objects, provider
+  credentials and CDP URLs are not exposed.
+- The existing provider/method contracts gained `open_session()`. The
+  Browserless adapter delegates to the selected CDP method; no second selector
+  layer exists.
+- The CDP implementation shares one connection/cleanup path between the
+  existing diagnostic probe and the new session bridge. The session owns the
+  remote browser and local driver, attempts cleanup on every exit, and keeps
+  remote cleanup semantics separate from local driver warnings.
+- `backend/verification_execution.py` provides a generic sequential
+  coordinator. It consumes an existing `PreparedBatch`, opens one session for
+  valid rows, passes only validated `TexasSearchRequest` values to a supplied
+  `WebsiteHandler`, preserves rejected rows, and leaves website interaction and
+  extraction to the handler.
+
+### Temporary CAPTCHA auto-solve testing
+
+This is explicitly temporary and is marked in code as
+`temporary- need to remove after testing`:
+
+- Browserless connection URLs include `proxy=residential`,
+  `proxyCountry=us`, `proxyLocaleMatch=1`, `emulationOs=windows`,
+  `solveCaptchas=true` and `timeout=120000` (the current plan maximum)
+  alongside the token. The residential proxy and Windows OS emulation are the
+  documented Browserless mitigations for Cloudflare/Turnstile IP-reputation
+  and platform/fingerprint failures.
+- The CDP connection reuses the existing default context/page.
+- A CDP session is created from that page and listens for
+  `Browserless.captchaAutoSolved` before handler navigation.
+- `BrowserSession.solve_captcha(wait=True)` calls the documented
+  `Browserless.solveCaptcha` CDP command with provider auto-detection, which
+  covers the site's embedded Turnstile widget. The Texas adapter calls it
+  before submitting the search and submits only when the result says the
+  challenge was solved or no challenge was found. A reported unsolved
+  challenge is returned as `SECURITY_VERIFICATION_REQUIRED`.
+- `BrowserSession.wait_for_captcha_solved(timeout_seconds=110.0)` exposes a
+  bounded wait for the auto-solve event and checks its `solved` field.
+- This is not a production CAPTCHA policy and must be reviewed/removed after
+  testing.
+
+Not implemented in Step 2A:
+
+- Texas website adapter, DOM locators, Texas form interaction, official
+  result extraction and license-result evidence.
+- A real handler is not supplied, so the coordinator has not been invoked as a
+  live batch and no official result is claimed.
+- Handler failure/continuation and retry policy remains for owner approval.
+- No frame interaction was added; that depends on actual website requirements.
+- No UI/API integration or Texas search was performed.
+
+A one-off neutral smoke used the actual provider/method selection and common
+session interface against `https://example.com/`. Navigation returned HTTP 200
+and title `Example Domain`; title/content and the screenshot call succeeded.
+The one-off harness then incorrectly called `has_element` after the session
+context had closed, which correctly raised `session_closed`; the exact cleanup
+enum and screenshot file existence were therefore not printed. The context
+exited without a driver-cleanup warning and no local driver remained.
+Fill/select/click operations are implemented but not live-validated.
+
 ## Tests
 
-Offline tests use fake Playwright objects and a fake provider; they do not
-contact Browserless.
+Phase 1–3 offline tests use fake Playwright objects and a fake provider; they
+do not contact Browserless. Phase 4 Step 1 has no newly added automated test
+suite in this branch and is verified manually with a caller-provided workbook.
+Step 2A also has no new automated tests; its common session path was exercised
+only by the neutral manual smoke described above. The sample workbook at
+`backend/test_data/phase4_excel_parser_sample.xlsx` is optional local input
+and is ignored by Git.
 
 ```bash
 python -m unittest discover -s tests -t . -v
@@ -419,9 +600,19 @@ state can be reviewed:
 
 ## Scope & limitations
 
-- No license lookup, license-site adapters, Excel parsing, comparison engine,
-  database, queues, streaming, cancellation, deployment or frontend API
-  wiring.
+- No license lookup, license-site adapters, comparison engine, database,
+  queues, streaming, cancellation, deployment or frontend API wiring.
+- The Step 1 Excel → resolver → Texas validation pipeline is offline and is
+  not wired into the API, frontend, Browserless verification flow or any
+  website automation.
+- The Phase 4 sample workbook is optional local input, ignored by Git and not
+  required at runtime or startup.
+- Step 2A provides a shared browser-session foundation and generic execution
+  coordinator, but no Texas website handler, Texas search, official result
+  extraction or license verification.
+- No actual license lookup or license outcome is performed by Step 1 or
+  Step 2A. Temporary Browserless CAPTCHA auto-solve support is enabled only
+  for testing and is marked for removal.
 - The Connection Test API is developer-only, disabled by default, and must
   not be exposed publicly when enabled.
 - The Connection Test API uses a fixed benign target; arbitrary URLs are not

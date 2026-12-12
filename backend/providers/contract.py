@@ -9,7 +9,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import Protocol
+from typing import TYPE_CHECKING, AsyncContextManager, Protocol
+
+if TYPE_CHECKING:
+    from ..automation.contract import BrowserSession
 
 # Fixed, benign target for the local diagnostic. The public API never accepts
 # an arbitrary URL.
@@ -66,6 +69,9 @@ class BrowserProvider(Protocol):
 
     def config_error(self) -> str | None:
         """Return a sanitized local configuration problem, or ``None``."""
+
+    def open_session(self) -> AsyncContextManager[BrowserSession]:
+        """Open one provider-owned browser session and clean it up on exit."""
 
     async def probe(self) -> ProbeResult:
         """Run the fixed benign probe and release any acquired resources."""
