@@ -1197,21 +1197,68 @@
 
   // Comments & discrepancies — driven purely by the backend's findings, so
   // routine "not supplied"/PDF noise never reaches the panel.
+  // Only these finding codes are comparison-level outcomes that belong in the
+  // "Comments & Discrepancies" section. Every other code (multiple matches,
+  // technical/configuration failures, post-processing noise, no-match notes,
+  // input-validation) is surfaced by the outcome callouts, not duplicated here.
+  const COMPARISON_FINDING_CODES = new Set([
+    "field_mismatch", "comparison_uncertain", "source_field_missing"
+  ]);
+
+  // Build one concise, design-aligned explanation from a finding's structured
+  // fields (code/field/supplied/source), highlighting the submitted and
+  // official values. Falls back to the backend message only when the structured
+  // values cannot form a sentence. Confirmed mismatches use red emphasis (<b>);
+  // uncertain / missing-source use neutral emphasis (<strong>), so the three
+  // kinds are visually distinct even inside one block.
+  function findingCommentHtml(finding) {
+    const label = fieldLabel(finding.field);
+    const labelLower = label.toLowerCase();
+    const supplied = finding.supplied == null ? "" : String(finding.supplied);
+    const source = finding.source == null ? "" : String(finding.source);
+    const em = (v) => `<b>${esc(v)}</b>`;             // red emphasis
+    const st = (v) => `<strong>${esc(v)}</strong>`;   // neutral emphasis
+
+    if (finding.code === "field_mismatch" && (hasText(supplied) || hasText(source))) {
+      return `<div class="cmt">${tag("err", "Mismatch")}<span>${esc(label)} discrepancy identified. ` +
+        `The submitted value is ${em(supplied || "—")}, while the official source reports ${em(source || "—")}.</span></div>`;
+    }
+    if (finding.code === "comparison_uncertain" && (hasText(supplied) || hasText(source))) {
+      return `<div class="cmt">${tag("warn", "Uncertain")}<span>The submitted ${esc(label)} is ${st(supplied || "—")}, ` +
+        `while the official source reports ${st(source || "—")}. Human review is required to confirm the ${esc(labelLower)}.</span></div>`;
+    }
+    if (finding.code === "source_field_missing") {
+      const chip = tag("neutral", "Not on source");
+      if (hasText(supplied)) {
+        return `<div class="cmt">${chip}<span>The submitted ${esc(label)} is ${st(supplied)}, ` +
+          `but this information is not available in the official source. Human review is required.</span></div>`;
+      }
+      return `<div class="cmt">${chip}<span>${esc(label)} is not available in the official source. Human review is required.</span></div>`;
+    }
+
+    // Structured values unavailable: preserve the backend's own explanation.
+    const chip = finding.code === "field_mismatch" ? tag("err", "Mismatch")
+      : finding.code === "comparison_uncertain" ? tag("warn", "Uncertain")
+      : tag("neutral", "Review");
+    const msg = String(finding.message || "").trim();
+    return msg ? `<div class="cmt">${chip}<span>${esc(msg)}</span></div>` : "";
+  }
+
   function commentsHtml(result) {
-    const entries = [];
+    const lines = [];
+    const seen = new Set();
     (result.findings || []).forEach((finding) => {
-      const msg = String(finding.message || "").trim();
-      if (msg && !entries.includes(msg)) entries.push(msg);
+      if (!finding || !COMPARISON_FINDING_CODES.has(finding.code)) return;
+      const key = [finding.code, finding.field || "", finding.supplied || "", finding.source || ""].join("|");
+      if (seen.has(key)) return;
+      seen.add(key);
+      const html = findingCommentHtml(finding);
+      if (html) lines.push(html);
     });
-    if (!entries.length) return "";
-    const outcome = result.verification_outcome;
-    const warn = outcome === "DISCREPANCY_FOUND" ||
-      outcome === "NEEDS_HUMAN_REVIEW" ||
-      outcome === "INPUT_ERROR";
-    const label = outcome === "DISCREPANCY_FOUND" ? "Comments &amp; discrepancies" : "Comments";
-    return `<div class="comments ${warn ? "warn" : "ok"}">
-      <span class="lab">${label}</span>
-      ${entries.map((entry) => esc(entry)).join(" ")}
+    if (!lines.length) return "";
+    return `<div class="comments warn">
+      <span class="lab">Comments &amp; Discrepancies</span>
+      ${lines.join("")}
     </div>`;
   }
 
@@ -1230,26 +1277,48 @@
 
   // Source evidence card (verified configuration + observed execution).
   // No screenshot is surfaced; the captured-screenshot control is omitted.
+  // Renders independently of Comments & Discrepancies, whenever meaningful
+  // source evidence is available. Uses the approved official URL (never the
+  // workbook-supplied URL), the completion time for the Verification Timestamp
+  // (retrieved_at is a separate retrieval time and is not shown), and reports
+  // observed execution facts honestly without claiming an unconfirmed visit.
   function evidenceHtml(result) {
     const ev = result.source_evidence;
     if (!ev) return "";
+    // Only ever surface an official URL that validates as a real http(s) link,
+    // never an unvalidated or workbook-supplied value.
+    const officialSafe = safeHttpUrl(ev.official_url || "");
+    // Anchor the card on a real official source; without any of these there is
+    // nothing meaningful to show, so render nothing rather than an empty panel.
+    if (!(hasText(ev.authority) || officialSafe || hasText(ev.completed_at))) {
+      return "";
+    }
+
     const items = [];
     if (hasText(ev.authority)) {
-      items.push(`<div class="evid-i"><span class="k">Official source</span><span class="v">${esc(ev.authority)}</span></div>`);
+      items.push(`<div class="evid-i"><span class="k">Official Source</span><span class="v">${esc(ev.authority)}</span></div>`);
     }
-    if (hasText(ev.official_url)) {
-      items.push(`<div class="evid-i"><span class="k">Official Licensing Website</span><span class="v">${esc(ev.official_url)}</span></div>`);
+    if (officialSafe) {
+      const display = officialSafe.replace(/^https?:\/\//i, "");
+      items.push(`<div class="evid-i"><span class="k">Official Licensing Website</span><span class="v">${esc(display)}</span></div>`);
     }
-    const ts = ev.completed_at || ev.retrieved_at;
-    if (hasText(ts)) {
-      items.push(`<div class="evid-i"><span class="k">Verification Timestamp</span><span class="v">${esc(formatDateTime(ts))}</span></div>`);
+    if (hasText(ev.completed_at)) {
+      items.push(`<div class="evid-i"><span class="k">Verification Timestamp</span><span class="v">${esc(formatDateTime(ev.completed_at))}</span></div>`);
     }
-    if (!items.length) return "";
-    const officialSafe = safeHttpUrl(ev.official_url || "");
+    // Observed execution facts, kept distinct from the configured source above.
+    const visitText = ev.visited === true ? "Official source visited"
+      : ev.visited === false ? "Official source not visited"
+      : "Visit not recorded";
+    items.push(`<div class="evid-i"><span class="k">Source Visit Information</span><span class="v">${esc(visitText)}</span></div>`);
+    const retrievedText = ev.source_fields_available === true
+      ? "Source details retrieved"
+      : "No source details retrieved";
+    items.push(`<div class="evid-i"><span class="k">Retrieved Source Information</span><span class="v">${esc(retrievedText)}</span></div>`);
+
     const act = officialSafe
       ? `<div class="evid-act"><a class="btn ghost" href="${esc(officialSafe)}" target="_blank" rel="noopener noreferrer">${ICON.extlink}Open Official Website</a></div>`
       : "";
-    return `<div class="evid"><div class="evid-h">Source evidence</div><div class="evid-g">${items.join("")}</div>${act}</div>`;
+    return `<div class="evid"><div class="evid-h">Source Evidence</div><div class="evid-g">${items.join("")}</div>${act}</div>`;
   }
 
   // Branch strictly on the authoritative verification_outcome.
