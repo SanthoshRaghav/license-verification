@@ -8,13 +8,20 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import unittest
 from io import BytesIO
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
 import backend.main as main
+from backend.orchestration.contract import (
+    OutcomeStatus,
+    VerificationRecord,
+)
+from backend.orchestration.orchestrator import OrchestrationConfig, Orchestrator
 
 
 def _workbook_bytes() -> bytes:
@@ -151,6 +158,32 @@ class OrchestrationApiTests(unittest.TestCase):
             {"INPUT_VALIDATION_ERROR": 2, "UNSUPPORTED_WEBSITE": 1},
         )
 
+        # Public results echo the submitted URL and input values for every
+        # record-level outcome, including invalid and unsupported rows, without
+        # requiring a browser session.
+        supported_invalid = snapshot["results"][0]
+        self.assertEqual(supported_invalid["status"], "INPUT_VALIDATION_ERROR")
+        self.assertEqual(
+            supported_invalid["website_url"],
+            "https://txbn.boardsofnursing.org/licenselookup",
+        )
+        self.assertEqual(
+            supported_invalid["website_id"], "txbn_boardsofnursing_org"
+        )
+        self.assertEqual(
+            supported_invalid["input_record"]["license_number"], "640336"
+        )
+        self.assertEqual(
+            supported_invalid["input_record"]["license_type"], ""
+        )
+
+        unsupported = snapshot["results"][2]
+        self.assertEqual(unsupported["status"], "UNSUPPORTED_WEBSITE")
+        self.assertEqual(unsupported["website_url"], "https://example.com/")
+        self.assertEqual(
+            unsupported["input_record"]["license_number"], "640336"
+        )
+
     def test_duplicate_start_lifecycle_and_replay(self) -> None:
         run = self._upload()
         self.client.post(f"/api/orchestration/runs/{run['run_id']}/start")
@@ -212,6 +245,69 @@ class OrchestrationApiTests(unittest.TestCase):
         self.assertEqual(events[-1]["event"], "batch_stopped")
         self.assertEqual(events[-1]["data"]["summary"]["processed_count"], 0)
         self.assertEqual(events[-1]["data"]["summary"]["unprocessed_count"], 3)
+
+
+class PublicResultSerializationTests(unittest.TestCase):
+    """Offline coverage for the enriched public outcome shape."""
+
+    def _make_outcome(self, status: OutcomeStatus):
+        record = VerificationRecord(
+            source_row_number=7,
+            website_url="https://txbn.boardsofnursing.org/licenselookup",
+            first_name="Ada",
+            last_name="Lovelace",
+            license_number="640336",
+            license_type="RN",
+            full_name="Ada Lovelace",
+            license_status="Active",
+        )
+        orchestrator = Orchestrator(OrchestrationConfig())
+        return orchestrator._outcome(
+            record,
+            status,
+            "Synthetic outcome for serialization coverage.",
+            website_id="txbn_boardsofnursing_org",
+            started=time.perf_counter(),
+            pdf_path=(
+                Path("/tmp/evidence.pdf")
+                if status is OutcomeStatus.PDF_DOWNLOADED
+                else None
+            ),
+        )
+
+    def test_supported_and_pdf_outcomes_include_input_echo(self) -> None:
+        for status in (
+            OutcomeStatus.INPUT_VALIDATION_ERROR,
+            OutcomeStatus.NO_MATCH,
+            OutcomeStatus.AMBIGUOUS_RESULT,
+            OutcomeStatus.UNSUPPORTED_WEBSITE,
+            OutcomeStatus.TECHNICAL_FAILURE,
+            OutcomeStatus.REVIEW_REQUIRED,
+            OutcomeStatus.PDF_DOWNLOADED,
+        ):
+            with self.subTest(status=status.value):
+                payload = self._make_outcome(status).as_dict()
+                self.assertEqual(
+                    payload["website_url"],
+                    "https://txbn.boardsofnursing.org/licenselookup",
+                )
+                self.assertEqual(
+                    payload["input_record"],
+                    {
+                        "first_name": "Ada",
+                        "last_name": "Lovelace",
+                        "full_name": "Ada Lovelace",
+                        "name_on_license": "",
+                        "license_number": "640336",
+                        "license_type": "RN",
+                        "license_status": "Active",
+                        "original_issue_date": "",
+                        "current_issue_date": "",
+                        "current_expiration_date": "",
+                        "compact_status": "",
+                    },
+                )
+                self.assertEqual(payload["source_row_number"], 7)
 
 
 if __name__ == "__main__":

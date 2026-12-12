@@ -100,6 +100,7 @@ label.f { display: block; font-size: 13px; font-weight: 500; color: var(--text2)
 .upload { margin-top: 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface2); padding: 16px; min-height: 96px; display: flex; flex-direction: column; justify-content: center; }
 .upload.drophint { border-style: dashed; align-items: center; text-align: center; }
 .upload.invalid { border-color: var(--error); }
+.upload.dragover { border-color: var(--accent); background: var(--tintAccent); }
 .upload .di { color: var(--muted); }
 .upload .dp { margin: 8px 0 2px; font-size: 13px; color: var(--text2); }
 .browse { color: var(--accent); font-weight: 600; background: none; border: 0; padding: 0; font-size: 13px; }
@@ -262,7 +263,7 @@ table { width: 100%; border-collapse: collapse; }
 .cmp td.res { font-weight: 600; white-space: nowrap; }
 .cmp tr.mismatch td { background: var(--tintErrRow); }
 .cmp tr.mismatch td:first-child { box-shadow: inset 3px 0 0 var(--error); }
-.res-match { color: var(--success); } .res-mis { color: var(--error); } .res-np { color: var(--muted); }
+.res-match { color: var(--success); } .res-mis { color: var(--error); } .res-np { color: var(--muted); } .res-unc { color: var(--warning); }
 .cell-ic { display: inline-flex; align-items: center; gap: 6px; }
 
 .comments { margin-top: 14px; border-radius: 9px; padding: 13px 15px; font-size: 13px; line-height: 1.5; }
