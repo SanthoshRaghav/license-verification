@@ -10,9 +10,10 @@ from ..contract import (
     SourceFields,
     VerificationRecord,
 )
-from .normalizer import normalize_date
+from .normalizer import canonical_name, normalize_date
 
 _ROUTING_FIELDS = frozenset({"source_row_number", "website_url"})
+_NAME_COMPARISON_FIELDS = frozenset({"full_name", "name_on_license"})
 
 
 def compare_fields(
@@ -107,19 +108,41 @@ def compare_fields(
             )
             continue
 
-        if field_name == "full_name" and supplied != extracted:
-            comparisons.append(
-                FieldComparison(
-                    field=field_name,
-                    supplied=supplied_original,
-                    source=source_original,
-                    outcome=ComparisonOutcome.UNCERTAIN,
-                    note=(
-                        "Full-name comparison depends on an owner-approved "
-                        "name-order and middle-name variation policy."
-                    ),
+        if field_name in _NAME_COMPARISON_FIELDS:
+            supplied_name = canonical_name(supplied_original)
+            source_name = canonical_name(source_original)
+            if supplied_name is None or source_name is None:
+                comparisons.append(
+                    FieldComparison(
+                        field=field_name,
+                        supplied=supplied_original,
+                        source=source_original,
+                        outcome=ComparisonOutcome.UNCERTAIN,
+                        note="Name format could not be compared safely.",
+                    )
                 )
-            )
+            elif supplied_name == source_name:
+                comparisons.append(
+                    FieldComparison(
+                        field=field_name,
+                        supplied=supplied_original,
+                        source=source_original,
+                        outcome=ComparisonOutcome.MATCH,
+                    )
+                )
+            else:
+                comparisons.append(
+                    FieldComparison(
+                        field=field_name,
+                        supplied=supplied_original,
+                        source=source_original,
+                        outcome=ComparisonOutcome.UNCERTAIN,
+                        note=(
+                            "Name tokens do not match exactly; human review "
+                            "required."
+                        ),
+                    )
+                )
             continue
 
         outcome = (

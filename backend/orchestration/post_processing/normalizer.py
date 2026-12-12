@@ -22,6 +22,34 @@ def normalize_identifier(value: str) -> str:
     return "".join((value or "").split()).upper()
 
 
+def canonical_name(value: str) -> str | None:
+    """Return a conservative given-names-then-surname canonical form.
+
+    A single comma is treated as the source's ``SURNAME, GIVEN NAMES`` format
+    and converted to given-names-then-surname order. Multiple commas are
+    ambiguous. Tokens are case-folded and whitespace-collapsed, but initials,
+    middle names, suffixes and genuinely different tokens are never discarded
+    or equated. ``None`` means the name cannot be compared safely.
+    """
+    text = normalize_text(value)
+    if not text or text.count(",") > 1:
+        return None
+
+    if "," in text:
+        surname, remainder = text.split(",", 1)
+        surname_tokens = surname.split()
+        given_tokens = remainder.split()
+        if not surname_tokens or not given_tokens:
+            return None
+        tokens = given_tokens + surname_tokens
+    else:
+        tokens = text.split()
+
+    cleaned = [token.strip(".,") for token in tokens]
+    cleaned = [token for token in cleaned if token]
+    return " ".join(cleaned) if cleaned else None
+
+
 def normalize_date(value: str) -> str:
     """Return an ISO date for supported date strings.
 

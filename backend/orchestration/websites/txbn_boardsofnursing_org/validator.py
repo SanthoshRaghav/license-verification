@@ -7,7 +7,7 @@ engine session is opened.
 
 from __future__ import annotations
 
-from ....sites.texas_board.validator import validate_texas_search
+from ....sites.texas_board.validator import SearchMethod, validate_texas_search
 from ...contract import (
     ValidationIssue,
     ValidationResult,
@@ -101,6 +101,21 @@ def validate_texas_record(record: VerificationRecord) -> ValidationResult:
             issues.append(license_type_issue)
 
     return ValidationResult(issues=tuple(issues))
+
+
+def texas_search_criteria(record: VerificationRecord) -> tuple[str, ...]:
+    """Return the actual Texas search fields for a validated record."""
+    validation = validate_texas_search(
+        first_name=normalized_text(record.first_name),
+        last_name=normalized_text(record.last_name),
+        license_number=normalized_text(record.license_number),
+        license_type=normalized_text(record.license_type),
+    )
+    if not validation.valid or validation.request is None:
+        return ()
+    if validation.request.search_method is SearchMethod.LICENSE_NUMBER_SEARCH:
+        return ("license_number", "license_type")
+    return ("first_name", "last_name", "license_type")
 
 
 def _license_type_issue(license_type: str) -> ValidationIssue | None:

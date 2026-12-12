@@ -35,6 +35,7 @@ async def _run(workbook_path: Path, sheet_name: str) -> int:
             f"(engine={outcome.engine or '-'}, review={outcome.review_required}, "
             f"duration={outcome.duration_seconds:.2f}s)"
         )
+        print(f"  Final outcome: {outcome.verification_outcome.value}")
         print(f"  {outcome.message}")
         for issue in outcome.validation_errors:
             print(f"    {issue.field}: {issue.message} ({issue.code})")

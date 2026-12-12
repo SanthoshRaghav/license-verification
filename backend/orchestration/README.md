@@ -1,14 +1,17 @@
 # Mixed-Engine Orchestration POC — Architecture Reference
 
-> **Status: Phase 4 frontend integration vertical slice implemented.**
+> **Status: Phase 4 frontend integration and Phase 5 verification-outcome refinement implemented.**
 > The existing static frontend is connected to the orchestration REST/SSE API:
 > it uploads a real workbook, starts a run, renders live activity, verification
 > results, field comparisons and local session history. The orchestration
-> package still accepts an Excel workbook through FastAPI, manages an in-memory
-> sequential run, and streams run-scoped events. Website validation,
-> Pydoll/Texas execution, PDF cleanup, post-processing and field-driven results
-> remain intact. The run store is local-memory only and the business
-> verification verdict remains pending owner-approved rules; this is an
+> package now resolves one authoritative information-verification outcome per
+> record (`VERIFIED`, `RECORD_FOUND`, `DISCREPANCY_FOUND`,
+> `NEEDS_HUMAN_REVIEW`, `NO_MATCHING_RECORD` or `INPUT_ERROR`) while preserving
+> the acquisition status, post-processing facts, review flag and field
+> comparisons. Website validation, Pydoll/Texas execution, PDF cleanup,
+> controlled fallback and field-driven results remain intact. The run store is
+> local-memory only; the final outcome verifies supplied information, not
+> licence standing, eligibility, expiry or active status. This remains an
 > experimental POC, not a production implementation.
 
 ## 1. Goal and scope
@@ -56,7 +59,7 @@ complete end-to-end license verification should not be assumed validated.
 | Browserless experiment   | `backend/providers/browserless/` (selector, adapter, CDP client) and its README section | Preserved as-is; not part of the new orchestration strategy                                                       |
 | Texas website automation | `backend/sites/texas_board/validator.py` and `adapter.py`                               | Existing validator reused; orchestrator workflow now handles both license-number and name searches                |
 | Engine override          | No existing setting                                                                     | Implemented `FORCE_ENGINE` in `backend/orchestration/.env`, read by `orchestrator.py`                             |
-| Post-processing          | No existing PDF parsing/comparison                                                      | Added common pipeline plus a Texas-specific report extractor; business verdict rules remain pending               |
+| Post-processing          | No existing PDF parsing/comparison                                                      | Added common pipeline, final information-verification outcome and Texas-specific extractor; licence-standing policy remains pending |
 | REST/SSE API             | No orchestration API                                                                    | Added `/api/orchestration` routes and in-memory run/event state; static frontend consumes them same-origin        |
 | Orchestration package    | **Did not exist**                                                                       | Implemented at `backend/orchestration/`                                                                           |
 
@@ -92,7 +95,8 @@ backend/
     │   ├── pipeline.py           # common processing coordinator
     │   ├── extractor.py          # generic PDF text extraction
     │   ├── normalizer.py         # conservative input/source normalization
-    │   └── comparator.py         # field-level comparison
+    │   ├── comparator.py         # field-level comparison
+    │   └── outcome.py            # final outcome/summary/findings/evidence
     ├── engines/
     │   ├── __init__.py
     │   └── pydoll/
@@ -270,6 +274,7 @@ background worker is required now.
 | `post_processing/normalizer.py`                      | Conservative whitespace/case normalization while preserving identifiers, leading zeros and meaningful characters.                                                                                                                                                                                                                                                                                                           |
 | `post_processing/comparator.py`                      | Field-level comparison of supplied Excel inputs against extracted source fields, with match/mismatch/missing/not-supplied/uncertain outcomes.                                                                                                                                                                                                                                                                               |
 | `post_processing/pipeline.py`                        | Coordinates PDF extraction, website mapping, normalization and comparison; returns a structured post-processing result without engine SDK imports.                                                                                                                                                                                                                                                                          |
+| `post_processing/outcome.py`                         | Common final-outcome resolver, comparison summary, concise findings and source-evidence builder; no engine, selector, FastAPI or SSE imports.                                                                                                                                                                                                                                                                                 |
 
 `backend/main.py` registers the orchestration router and holds the app-level
 run manager in `app.state`; its lifespan cancels any outstanding active run and
@@ -432,12 +437,17 @@ approval; this document does not lock them.
 - Activity and record callbacks are transport-neutral. The run manager adds
   run IDs, sequence numbers, timestamps and SSE framing; engines, workflows and
   post-processing do not import FastAPI or transport code.
+- The final outcome resolver is a common post-processing helper. It consumes
+  acquisition status and comparison facts without importing engines, selectors,
+  HTTP or SSE, and it never influences fallback.
 - The result model is serializable and does not include raw PDF text. A
   post-processing failure is a review outcome, never an engine failure or a
   reason to reopen the browser or trigger fallback.
 - PDF download, browser cleanup, text-based PDF extraction and field-level
-  comparison are implemented and validated for the Texas slice. Other websites,
-  OCR and a final owner-approved business verdict policy are not implemented.
+  comparison are implemented and validated for the Texas slice. A final
+  information-verification outcome is implemented. Other websites, OCR,
+  licence-standing/expiry/eligibility policy and active-status policy are not
+  implemented.
 
 ## 8. Configuration and secrets
 
@@ -479,8 +489,10 @@ Rules:
 ## 9. Outcome and result model
 
 Each record returns a serializable `VerificationOutcome`. The existing
-`status` field remains the browser/workflow outcome; `post_processing` and
-`verification_status` carry the backend processing and business state.
+`status` field remains the browser/workflow outcome; `post_processing` carries
+technical pipeline facts; `verification_status` remains a legacy interim field;
+and `verification_outcome` is the authoritative information-verification
+result.
 
 | Outcome status                 | Meaning                                                                                    | Behavior                                                                                     |
 | ------------------------------ | ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
@@ -493,6 +505,52 @@ Each record returns a serializable `VerificationOutcome`. The existing
 | `UNSUPPORTED_WEBSITE`          | The URL does not match a manually configured website.                                      | Report and continue the next record.                                                         |
 | `MISSING_ENGINE_CONFIGURATION` | No validated settings exist for the selected engine and website.                           | Human review; no configuration is generated at runtime.                                      |
 | `CONFIGURATION_ERROR`          | `FORCE_ENGINE` is invalid or not registered.                                               | Stop before batch execution.                                                                 |
+
+`status` is an acquisition/workflow status. It is **not** the final verdict.
+`verification_status` remains the legacy/interim business state for backwards
+compatibility. The authoritative field for future UI mapping is
+`verification_outcome`.
+
+### Final verification outcome
+
+A common resolver in `post_processing/outcome.py` derives one final outcome for
+every record, including early validation, unsupported-website, configuration
+and technical-failure paths. It does not import a browser engine, website
+selector, FastAPI or SSE code and does not participate in fallback decisions.
+
+| Final outcome        | Meaning                                                                                         | Review |
+| -------------------- | ----------------------------------------------------------------------------------------------- | ------ |
+| `VERIFIED`           | Unique confirmed source record; comparison completed; at least one additional claimed field was supplied; every supplied field matched. | false  |
+| `RECORD_FOUND`       | Unique confirmed source record; comparison completed; only search criteria were supplied and all matched. | false  |
+| `DISCREPANCY_FOUND`  | At least one confirmed field mismatch, including when missing/uncertain fields coexist.          | true   |
+| `NEEDS_HUMAN_REVIEW` | No mismatch but missing/uncertain source data, or ambiguous/unsupported/technical/post-processing review. | true   |
+| `NO_MATCHING_RECORD` | Explicit no-matching-record result.                                                              | false  |
+| `INPUT_ERROR`        | Workbook record failed website validation before engine execution.                               | false  |
+
+The final outcome verifies **supplied information**, not licence standing,
+eligibility, active status, expiry or disciplinary policy. A source value of
+`Delinquent` can match a supplied `Delinquent` and produce `VERIFIED` under
+this information-verification policy; the source status remains a separate
+fact. A `PDF_DOWNLOADED` acquisition status or `MATCH` comparison never by
+itself proves a licence is active or legally valid.
+
+### Search criteria and comparison scope
+
+`search_criteria`, `comparison_fields_supplied` and `comparison_scope` make the
+comparison basis explicit:
+
+- `search_criteria` comes from the resolved website's actual validator. Texas
+  license-number search uses `license_number` and `license_type`; Texas name
+  search uses `first_name`, `last_name` and `license_type`.
+- `comparison_fields_supplied` lists every non-empty comparable workbook field,
+  including search fields.
+- `comparison_scope` is `LOOKUP_ONLY` when all supplied fields are search
+  criteria, `COMPARISON` when at least one additional claimed field was
+  supplied, and `UNKNOWN` when no successful comparison basis exists.
+
+A record with only search criteria and all matches is `RECORD_FOUND`, never
+`VERIFIED`. An unsupported supplied comparison field produces
+`MISSING_SOURCE`, not a silent success.
 
 ### Name-search result-count rules
 
@@ -549,6 +607,25 @@ verification inputs.
 - License status, expiration and compact values are compared field-by-field but
   do not create an approval, rejection or active-license verdict.
 
+**Conservative name comparison**
+
+`full_name` and `name_on_license` use a common canonical form that converts a
+single `SURNAME, GIVEN NAMES` comma to `GIVEN NAMES SURNAME`, normalizes case
+and whitespace, and removes surrounding periods/commas. This makes
+`John Wesley Smith` and `SMITH, JOHN WESLEY` match. It does not:
+
+- sort tokens or use fuzzy/nickname matching;
+- equate an initial with a full middle name;
+- ignore a missing middle name;
+- discard suffixes or reorder them;
+- merge genuinely different tokens.
+
+Multiple commas, suffixes in ambiguous positions, initials versus full names,
+missing middle names and genuinely different names remain `UNCERTAIN` and
+review. Raw supplied/source values are preserved in the comparison. First and
+last-name comparisons remain exact after case/whitespace normalization, and
+this canonicalization is never used to widen Texas website searches.
+
 ### Post-processing status
 
 | `PostProcessingStatus`     | Meaning                                                                        |
@@ -574,25 +651,30 @@ retry the engine or trigger fallback.
 | `NOT_SUPPLIED`      | Optional input field was not supplied; this is not a mismatch.                                                    |
 | `UNCERTAIN`         | Comparison needs an owner-approved policy, such as full-name variation.                                           |
 
-### Overall verification status
+### Legacy `verification_status`
+
+`VerificationStatus` is retained for existing consumers. `verification_outcome`
+is authoritative for the final information-verification result.
 
 | `VerificationStatus`       | Meaning                                                                                       |
 | -------------------------- | --------------------------------------------------------------------------------------------- |
 | `NOT_APPLICABLE`           | No successful PDF/post-processing result for this record.                                     |
-| `BUSINESS_VERDICT_PENDING` | Technical comparison completed; final approval/rejection policy is not approved.              |
-| `REVIEW_REQUIRED`          | Post-processing failed or one or more supplied fields mismatch, are missing or are uncertain. |
+| `BUSINESS_VERDICT_PENDING` | Legacy interim value for a completed technical comparison.                                    |
+| `REVIEW_REQUIRED`          | Legacy interim value for a mismatch, missing/uncertain field or post-processing failure.       |
 
 `PDF_DOWNLOADED` and `MATCH` do **not** establish that a license is active,
-valid, current or acceptable. License status, expiry, name variation and the
-ultimate business verdict remain owner policy decisions.
+valid, current or acceptable. Licence standing, expiry, disciplinary and
+eligibility policies remain outside this information-verification scope.
 
 ### Result shape
 
 `VerificationOutcome.as_dict()` includes the row identifier, website ID,
-submitted `website_url`, a workbook `input_record` echo, engine, browser
-outcome, PDF path, duration, post-processing status, extracted source fields,
-field comparisons, overall verification status, review reason and any
-field-specific `validation_errors`. Raw PDF text is never included.
+submitted `website_url`, a workbook `input_record` echo, engine, acquisition
+status, PDF path, duration, post-processing status, extracted source fields,
+field comparisons, legacy verification status, review reason, validation
+errors, final `verification_outcome`, search/comparison metadata,
+`comparison_summary`, structured `findings` and `source_evidence`. Raw PDF text
+is never included.
 
 `website_url` and `input_record` are populated for every record-level outcome,
 including invalid, unsupported, no-match, ambiguous, technical-failure and
@@ -631,7 +713,33 @@ Input-validation records do not run an engine or post-processing:
     }
   ],
   "review_required": false,
-  "verification_status": "NOT_APPLICABLE"
+  "verification_status": "NOT_APPLICABLE",
+  "verification_outcome": "INPUT_ERROR",
+  "search_criteria": [],
+  "comparison_fields_supplied": ["license_number"],
+  "comparison_scope": "UNKNOWN",
+  "comparison_summary": null,
+  "findings": [
+    {
+      "code": "input_validation_error",
+      "field": "license_type",
+      "supplied": "",
+      "source": "",
+      "message": "License Type is required."
+    }
+  ],
+  "source_evidence": {
+    "authority": "Texas Board of Nursing",
+    "website_id": "txbn_boardsofnursing_org",
+    "official_url": "https://txbn.boardsofnursing.org/licenselookup",
+    "submitted_url": "https://txbn.boardsofnursing.org/licenselookup",
+    "visited": false,
+    "retrieved_at": null,
+    "completed_at": "<utc>",
+    "source_fields_available": false,
+    "pdf_available": false,
+    "pdf_filename": null
+  }
 }
 ```
 
@@ -640,7 +748,7 @@ Input-validation records do not run an engine or post-processing:
   "status": "PDF_DOWNLOADED",
   "post_processing": {
     "status": "COMPLETED",
-    "source_fields": { "license_number": "<source>" },
+    "source_fields": { "license_number": "<source>", "license_type": "<source>" },
     "comparisons": [
       {
         "field": "license_number",
@@ -653,9 +761,60 @@ Input-validation records do not run an engine or post-processing:
     "review_required": false
   },
   "verification_status": "BUSINESS_VERDICT_PENDING",
-  "review_reason": "<pending owner business rules>"
+  "review_reason": "<legacy policy text>",
+  "verification_outcome": "RECORD_FOUND",
+  "search_criteria": ["license_number", "license_type"],
+  "comparison_fields_supplied": ["license_number", "license_type"],
+  "comparison_scope": "LOOKUP_ONLY",
+  "comparison_summary": {
+    "compared": 2,
+    "matched": 2,
+    "mismatched": 0,
+    "not_supplied": 9,
+    "missing_source": 0,
+    "uncertain": 0
+  },
+  "findings": [],
+  "source_evidence": {
+    "authority": "Texas Board of Nursing",
+    "website_id": "txbn_boardsofnursing_org",
+    "official_url": "https://txbn.boardsofnursing.org/licenselookup",
+    "submitted_url": "https://txbn.boardsofnursing.org/licenselookup",
+    "visited": true,
+    "retrieved_at": "<utc>",
+    "completed_at": "<utc>",
+    "source_fields_available": true,
+    "pdf_available": true,
+    "pdf_filename": "<safe-name>.pdf"
+  }
 }
 ```
+
+A record with an additional supplied comparison field and all matching values
+returns `VERIFIED`. A confirmed mismatch returns `DISCREPANCY_FOUND`. Missing
+or uncertain fields without a mismatch return `NEEDS_HUMAN_REVIEW`. No-match
+returns `NO_MATCHING_RECORD`; validation failure returns `INPUT_ERROR`.
+
+### Comparison summary, findings and source evidence
+
+- `comparison_summary` is `null` when no comparison list exists. Otherwise
+  `compared` is the number of supplied field entries evaluated, including
+  missing-source and uncertain entries; `not_supplied` is informational.
+- A successful outcome requires every supplied comparable field to appear as an
+  evaluated entry. Empty, all-`NOT_SUPPLIED` or incomplete comparison lists are
+  review, never `VERIFIED`/`RECORD_FOUND`.
+- `findings` contains only concise business findings: confirmed mismatches,
+  meaningful missing/uncertain fields, and review/input/no-match reasons. It
+  excludes `NOT_SUPPLIED`, PDF-retrieval messages and owner-policy boilerplate.
+  Technical activity remains in the SSE `activity_log`.
+- `source_evidence.authority` and `official_url` come from approved website
+  configuration, never the workbook host. `submitted_url` is separate.
+  `visited` is true only when the workflow observed the official source;
+  `retrieved_at` is the actual source/PDF retrieval time; `completed_at` is the
+  per-record outcome completion time. Invalid, unsupported and failed paths use
+  false/unknown/null rather than fabricated facts.
+- `pdf_filename`/`pdf_available` remain safe artifact metadata. No absolute
+  path, screenshot, PDF-serving endpoint or arbitrary URL fetch is added.
 
 The POC does not implement a review queue, database, retries across process
 restarts or production monitoring.
@@ -729,8 +888,10 @@ Activity stages are emitted only when reached, including `run_started`,
 `record_outcome` and `batch_finished`.
 
 The public result removes absolute `pdf_path` and adds `pdf_filename` and
-`pdf_available`. Raw PDF text is never included. Structured source fields and
-comparisons are included for the future UI.
+`pdf_available`. Raw PDF text is never included. It also includes the final
+`verification_outcome`, search/comparison metadata, comparison summary,
+findings and source evidence. The same `_public_result()` serializer is used by
+SSE `verification_result` events and REST snapshots.
 
 Example redacted wire sequence:
 
@@ -745,7 +906,7 @@ data: {"run_id":"<run>","sequence":2,"timestamp":"<utc>","source_row_number":2,"
 
 id: 3
 event: batch_completed
-data: {"run_id":"<run>","sequence":3,"timestamp":"<utc>","status":"COMPLETED","summary":{"record_count":4,"processed_count":4,"unprocessed_count":0,"status_counts":{"INPUT_VALIDATION_ERROR":2,"PDF_DOWNLOADED":1,"UNSUPPORTED_WEBSITE":1},"input_validation_error_count":2,"pdf_downloaded_count":1}}
+data: {"run_id":"<run>","sequence":3,"timestamp":"<utc>","status":"COMPLETED","summary":{"record_count":4,"processed_count":4,"unprocessed_count":0,"status_counts":{"INPUT_VALIDATION_ERROR":2,"PDF_DOWNLOADED":1,"UNSUPPORTED_WEBSITE":1},"review_required_count":1,"input_validation_error_count":2,"pdf_downloaded_count":1,"verification_outcome_counts":{"VERIFIED":0,"RECORD_FOUND":0,"DISCREPANCY_FOUND":0,"NEEDS_HUMAN_REVIEW":1,"NO_MATCHING_RECORD":0,"INPUT_ERROR":2},"successful_count":0,"discrepancy_count":0,"needs_human_review_count":1}}
 ```
 
 The stream sets `text/event-stream`, no-cache headers, disables proxy buffering
@@ -766,8 +927,19 @@ events. A terminal event is delivered before the stream closes.
 
 Snapshot shape includes `run_id`, `status`, `mode`, `record_count`,
 `processed_count`, `unprocessed_count`, `status_counts`,
-`review_required_count`, `results`, timestamps, `last_event_id` and
-`events_url`.
+`review_required_count`, `input_validation_error_count`,
+`pdf_downloaded_count`, `verification_outcome_counts`, `successful_count`,
+`discrepancy_count`, `needs_human_review_count`, `results`, timestamps,
+`last_event_id` and `events_url`. The terminal `batch_completed`,
+`batch_stopped` and `batch_failed` summaries use the same summary builder, so
+these count fields agree with the snapshot.
+
+`successful_count` is `VERIFIED + RECORD_FOUND`. `discrepancy_count` counts
+records whose final outcome is `DISCREPANCY_FOUND`, not mismatch fields.
+`needs_human_review_count` counts review-required records, including
+discrepancies. The counters intentionally overlap and do not sum to
+`processed_count`; `INPUT_ERROR` and `NO_MATCHING_RECORD` count as processed
+but not successful, discrepancy or review.
 
 ### Frontend integration
 
@@ -804,6 +976,11 @@ Counters are derived from received public results across the session:
 and `Needs Review` uses `review_required` / `verification_status`. Input
 validation errors remain visible as row-level outcomes and are not added to
 `Needs Review` unless the backend marks them for review. The counters overlap.
+
+The current frontend still renders the legacy `status`/`verification_status`
+labels. The new `verification_outcome`, comparison metadata, findings, evidence
+and summary counts are additive backend fields; frontend design alignment is a
+separate follow-up and was not part of this backend change.
 
 Known frontend limitations: run history is not persisted across a page reload;
 there is no run-list or delete endpoint; PDF viewing/download is deferred; an
@@ -1045,10 +1222,16 @@ verification was fully validated.
 7. **Done (Phase 3).** FastAPI upload/start/stop/snapshot routes, in-memory run
    state, run-scoped SSE with replay and terminal summaries, and live/offline
    API validation.
-8. **Next.** Introduce additional methods, modes, engines and websites
-   individually, only when explicitly requested. Pre-validate combinations
-   before enabling fallback, and compare runtime, cost and reliability before
-   choosing preferred engines.
+8. **Done (Phase 4).** Static frontend integration via the same-origin REST/SSE
+   API, with real upload, live activity, dynamic results/details and session
+   history.
+9. **Done (Phase 5).** Authoritative information-verification outcome,
+   conservative name comparison, search/comparison scope metadata, structured
+   findings, source evidence and consistent outcome summary counts.
+10. **Next.** Introduce additional methods, modes, engines and websites
+    individually, only when explicitly requested. Pre-validate combinations
+    before enabling fallback, and compare runtime, cost and reliability before
+    choosing preferred engines.
 
 ## 13. Local execution
 
@@ -1131,13 +1314,21 @@ REST/SSE startup and curl commands are documented in Section 10.
 - The Texas extractor assumes the current one-report layout with one
   unambiguous license row. Multiple sections/rows or unparseable labels return
   review.
+- The final outcome is information-verification only. It does not determine
+  licence standing, active status, expiry, disciplinary action, compact
+  eligibility or eligibility to practise. Those policies remain outside this
+  scope.
 - License status, dates and compact status are compared field-by-field when
-  supplied, but are not used in a final verdict. The owner has not approved
-  mandatory fields, status/expiry rules, name-variation policy or an
-  approval/rejection policy.
-- Full-name comparison is marked `UNCERTAIN` when it differs from the source
-  full name because no name-order/middle-name policy is approved. First/last
-  name and name-on-license are compared only when supplied.
+  supplied. A matching `Delinquent` status can produce `VERIFIED` under the
+  information-verification policy; the source status remains a separate fact.
+- `full_name` and `name_on_license` use conservative surname-comma/order
+  canonicalization. Ambiguous initials, missing middle names, suffixes and
+  genuinely different names remain `UNCERTAIN`; first/last names remain exact.
+  This canonicalization is not used to widen website searches.
+- `source_evidence.visited` and `retrieved_at` reflect observed workflow facts.
+  Invalid, unsupported and failed paths use false/unknown/null; no timestamp or
+  official URL is fabricated. There is still no screenshot capture or
+  PDF-serving endpoint.
 - The result model includes extracted source fields and comparisons for API/SSE
   use, but raw PDF text is intentionally excluded.
 - Run state and SSE history are in memory. Server restart loses runs and
@@ -1180,6 +1371,10 @@ REST/SSE startup and curl commands are documented in Section 10.
 - SSE replay and Stop/run-level failure were validated through the real FastAPI
   app with controlled fixtures; no new live browser runs were used for those
   cases.
+- Phase 5 outcome refinement was validated with offline unit/API tests and a
+  local retained PDF artifact where available. No new live website verification
+  was performed; the retained-PDF test is skipped when that ignored local
+  artifact is absent.
 
 ## 15. Out of scope
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 from ...contract import WebsiteConfig
 from .engine_settings.pydoll.headful import TEXAS_PYDOLL_HEADFUL_SETTINGS
 from .extractor import extract_texas_source_fields
-from .validator import validate_texas_record
+from .validator import texas_search_criteria, validate_texas_record
 from .workflow import run_workflow
 
 WEBSITE_ID = "txbn_boardsofnursing_org"
@@ -39,4 +39,6 @@ WEBSITE = WebsiteConfig(
         }
     ),
     validate_record=validate_texas_record,
+    authority="Texas Board of Nursing",
+    search_criteria=texas_search_criteria,
 )

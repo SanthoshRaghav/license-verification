@@ -6,6 +6,7 @@ import logging
 import os
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Sequence
 
@@ -27,6 +28,16 @@ from .contract import (
     emit_activity,
 )
 from .engine_registry import engine_names, get_engine, ordered_engines
+from .post_processing.outcome import (
+    build_comparison_scope,
+    build_comparison_summary,
+    build_findings,
+    build_source_evidence,
+    compared_comparison_fields,
+    requires_review,
+    resolve_final_outcome,
+    supplied_comparison_fields,
+)
 from .post_processing.pipeline import process_pdf
 from .websites import resolve_website_config
 
@@ -193,6 +204,7 @@ class Orchestrator:
                 OutcomeStatus.UNSUPPORTED_WEBSITE,
                 "The website is not configured for orchestration.",
                 review_required=True,
+                source_visited=False,
                 started=started,
             )
 
@@ -227,6 +239,10 @@ class Orchestrator:
                 OutcomeStatus.INPUT_VALIDATION_ERROR,
                 "Record has invalid source data.",
                 website_id=website.website_id,
+                website_authority=website.authority,
+                official_url=website.approved_url,
+                search_criteria=(),
+                source_visited=False,
                 validation_errors=validation.issues,
                 started=started,
             )
@@ -237,6 +253,7 @@ class Orchestrator:
             "Input validation passed.",
             source_row_number=record.source_row_number,
         )
+        search_criteria = website.criteria_for(record)
 
         logger.info(
             "Record %s: execution mode=%s",
@@ -258,6 +275,10 @@ class Orchestrator:
                 OutcomeStatus.MISSING_ENGINE_CONFIGURATION,
                 message,
                 website_id=website.website_id,
+                website_authority=website.authority,
+                official_url=website.approved_url,
+                search_criteria=search_criteria,
+                source_visited=False,
                 review_required=True,
                 started=started,
             )
@@ -275,6 +296,10 @@ class Orchestrator:
                         OutcomeStatus.MISSING_ENGINE_CONFIGURATION,
                         self._missing_configuration_message(website),
                         website_id=website.website_id,
+                        website_authority=website.authority,
+                        official_url=website.approved_url,
+                        search_criteria=search_criteria,
+                        source_visited=False,
                         review_required=True,
                         started=started,
                     )
@@ -321,7 +346,11 @@ class Orchestrator:
                     OutcomeStatus.REVIEW_REQUIRED,
                     str(exc),
                     website_id=website.website_id,
+                    website_authority=website.authority,
+                    official_url=website.approved_url,
+                    search_criteria=search_criteria,
                     engine=engine_name,
+                    source_visited=None,
                     review_required=True,
                     started=started,
                 )
@@ -339,6 +368,7 @@ class Orchestrator:
                         website,
                         engine_name,
                         exc.message,
+                        search_criteria,
                         started,
                     )
                 continue
@@ -356,6 +386,7 @@ class Orchestrator:
                         website,
                         engine_name,
                         last_failure,
+                        search_criteria,
                         started,
                     )
                 continue
@@ -396,7 +427,10 @@ class Orchestrator:
                         website,
                         engine_name,
                         result.message,
+                        search_criteria,
                         started,
+                        source_visited=result.source_visited,
+                        source_retrieved_at=result.source_retrieved_at,
                     )
                 continue
 
@@ -424,6 +458,9 @@ class Orchestrator:
                     result.status,
                     result.message,
                     website_id=website.website_id,
+                    website_authority=website.authority,
+                    official_url=website.approved_url,
+                    search_criteria=search_criteria,
                     engine=engine_name,
                     pdf_path=result.pdf_path,
                     details=result.details,
@@ -431,6 +468,8 @@ class Orchestrator:
                     post_processing=post_processing,
                     verification_status=verification_status,
                     review_reason=review_reason,
+                    source_visited=result.source_visited,
+                    source_retrieved_at=result.source_retrieved_at,
                     started=started,
                 )
 
@@ -444,10 +483,15 @@ class Orchestrator:
                 result.status,
                 result.message,
                 website_id=website.website_id,
+                website_authority=website.authority,
+                official_url=website.approved_url,
+                search_criteria=search_criteria,
                 engine=engine_name,
                 pdf_path=result.pdf_path,
                 details=result.details,
                 review_required=review_required,
+                source_visited=result.source_visited,
+                source_retrieved_at=result.source_retrieved_at,
                 started=started,
             )
 
@@ -459,7 +503,11 @@ class Orchestrator:
             OutcomeStatus.TECHNICAL_FAILURE,
             message,
             website_id=website.website_id,
+            website_authority=website.authority,
+            official_url=website.approved_url,
+            search_criteria=search_criteria,
             engine=attempted[-1] if attempted else None,
+            source_visited=None,
             review_required=True,
             started=started,
         )
@@ -503,15 +551,24 @@ class Orchestrator:
         website: WebsiteConfig,
         engine_name: str,
         reason: str,
+        search_criteria: tuple[str, ...],
         started: float,
+        *,
+        source_visited: bool | None = None,
+        source_retrieved_at: str | None = None,
     ) -> VerificationOutcome:
         return self._outcome(
             record,
             OutcomeStatus.TECHNICAL_FAILURE,
             f"Forced engine mode: {reason} No fallback attempted; human review required.",
             website_id=website.website_id,
+            website_authority=website.authority,
+            official_url=website.approved_url,
+            search_criteria=search_criteria,
             engine=engine_name,
             review_required=True,
+            source_visited=source_visited,
+            source_retrieved_at=source_retrieved_at,
             started=started,
         )
 
@@ -603,6 +660,9 @@ class Orchestrator:
         message: str,
         *,
         website_id: str | None = None,
+        website_authority: str = "",
+        official_url: str = "",
+        search_criteria: tuple[str, ...] = (),
         engine: str | None = None,
         pdf_path: Path | None = None,
         details: dict[str, str] | None = None,
@@ -612,7 +672,49 @@ class Orchestrator:
         verification_status: VerificationStatus = VerificationStatus.NOT_APPLICABLE,
         review_reason: str = "",
         validation_errors: tuple[ValidationIssue, ...] = (),
+        source_visited: bool | None = None,
+        source_retrieved_at: str | None = None,
     ) -> VerificationOutcome:
+        # ``review_required`` is accepted for call-site compatibility; the
+        # final verification outcome is authoritative and derives the flag.
+        comparisons = post_processing.comparisons if post_processing else ()
+        comparison_summary = build_comparison_summary(comparisons)
+        comparison_fields_supplied = supplied_comparison_fields(record)
+        comparison_fields_compared = compared_comparison_fields(comparisons)
+        comparison_scope = build_comparison_scope(
+            search_criteria,
+            comparison_fields_supplied,
+            comparison_summary,
+        )
+        verification_outcome = resolve_final_outcome(
+            status,
+            post_processing,
+            comparison_summary,
+            comparison_scope,
+            comparison_fields_supplied,
+            comparison_fields_compared,
+        )
+        final_review_required = requires_review(verification_outcome)
+        findings = build_findings(
+            status,
+            message,
+            post_processing,
+            validation_errors,
+        )
+        completed_at = _utc_now()
+        pdf_filename = Path(pdf_path).name if pdf_path is not None else None
+        source_evidence = build_source_evidence(
+            authority=website_authority,
+            website_id=website_id or "",
+            official_url=official_url,
+            submitted_url=record.website_url,
+            visited=source_visited,
+            retrieved_at=source_retrieved_at,
+            completed_at=completed_at,
+            post_processing=post_processing,
+            pdf_available=pdf_path is not None,
+            pdf_filename=pdf_filename,
+        )
         return VerificationOutcome(
             status=status,
             message=message,
@@ -623,12 +725,19 @@ class Orchestrator:
             input_record=_input_record(record),
             pdf_path=pdf_path,
             details=details or {},
-            review_required=review_required,
+            review_required=final_review_required,
             duration_seconds=round(time.perf_counter() - started, 3),
             post_processing=post_processing,
             verification_status=verification_status,
             review_reason=review_reason,
             validation_errors=validation_errors,
+            verification_outcome=verification_outcome,
+            search_criteria=search_criteria,
+            comparison_fields_supplied=comparison_fields_supplied,
+            comparison_scope=comparison_scope,
+            comparison_summary=comparison_summary,
+            findings=findings,
+            source_evidence=source_evidence,
         )
 
 
@@ -651,3 +760,7 @@ def _input_record(record: VerificationRecord) -> dict[str, str]:
         "current_expiration_date": record.current_expiration_date,
         "compact_status": record.compact_status,
     }
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
