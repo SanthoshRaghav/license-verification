@@ -934,9 +934,13 @@
 
   function scrollToLatest(timeline, smooth) {
     const target = timeline.scrollHeight - timeline.clientHeight;
-    if (target <= timeline.scrollTop + 1) return;
+    const distance = target - timeline.scrollTop;
+    if (distance <= 1) return;
     follow.programmatic = true;
-    timeline.scrollTo({ top: target, behavior: smooth && !prefersReducedMotion() ? "smooth" : "auto" });
+    // Bursts of events restart the smooth scroll before it settles; once the
+    // log has fallen more than one viewport behind, jump so it keeps up.
+    const glide = smooth && !prefersReducedMotion() && distance <= timeline.clientHeight;
+    timeline.scrollTo({ top: target, behavior: glide ? "smooth" : "auto" });
   }
 
   /* ---------- current-step glow ---------- */

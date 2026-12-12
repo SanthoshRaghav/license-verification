@@ -190,7 +190,8 @@ a.btn { text-decoration: none; }
 /* Record-completion rows: the two rail segments share the row height equally,
    so the node is centred on the tinted card and the connector stays continuous. */
 .ev.ev-o .ev-in, .ev.ev-o .ev-line { flex: 1 1 0; height: auto; min-height: 5px; }
-.ev.ev-o .ev-body { margin: 5px 0; padding: 6px 10px; border-radius: 7px; }
+/* Compact highlighted card sized to its content, as in the approved design. */
+.ev.ev-o .ev-body { flex: 0 1 auto; margin: 5px 0; padding: 6px 10px; border-radius: 7px; }
 .ev-out .ev-d { font-weight: 600; }
 .ev-out.ok { background: var(--tintOk); }
 .ev-out.disc, .ev-out.err { background: var(--tintErr); }
@@ -203,8 +204,11 @@ a.btn { text-decoration: none; }
 .ev-in.grow { animation-delay: .14s; }
 .ev.enter .ev-body { animation: tl-fade .24s ease-out .14s both; }
 /* Latest reported step while the run is live: one subtle breathing glow. */
-@keyframes tl-glow { 0%, 100% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--success) 22%, transparent); } 50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--success) 9%, transparent); } }
-.ev-ic.glow { box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 18%, transparent); animation: tl-glow 2.4s ease-in-out infinite; }
+@keyframes tl-glow {
+  0%, 100% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 30%, transparent), 0 0 6px 1px color-mix(in srgb, var(--success) 30%, transparent); }
+  50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--success) 16%, transparent), 0 0 12px 3px color-mix(in srgb, var(--success) 38%, transparent); }
+}
+.ev-ic.glow { border-color: var(--success); box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 26%, transparent), 0 0 8px 2px color-mix(in srgb, var(--success) 30%, transparent); animation: tl-glow 2.2s ease-in-out infinite; }
 
 .empty { margin-top: 14px; border: 1px dashed var(--border); border-radius: 10px; background: var(--surface2); padding: 30px 20px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 10px; }
 .empty .ic { width: 44px; height: 44px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; color: var(--muted); }
@@ -218,7 +222,8 @@ a.btn { text-decoration: none; }
 .res-act { display: flex; gap: 8px; }
 
 .summary { display: grid; grid-template-columns: repeat(5, minmax(0,1fr)); gap: 10px; margin-top: 16px; }
-@media (max-width: 1180px) { .summary { grid-template-columns: repeat(3, minmax(0,1fr)); } }
+/* Desktop and laptop (>= 1024px): all five cards on one row. Tablet: 3 columns; mobile (<= 720px): 2. */
+@media (max-width: 1023px) { .summary { grid-template-columns: repeat(3, minmax(0,1fr)); } }
 .stat { border: 1px solid var(--border); border-radius: 9px; padding: 12px 14px; background: var(--surface2); }
 .stat-l { font-size: 11.5px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
 .stat-v { font-size: 23px; font-weight: 600; margin-top: 4px; letter-spacing: -.02em; color: var(--muted); }
