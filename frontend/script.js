@@ -131,7 +131,7 @@
     currentRun: null,           // newest run; kept after terminal for activity display
     runs: [],                   // newest first; this page session only
     runSeq: 0,                  // per-session sequential run number (#001, #002, …)
-    counters: { processed: 0, success: 0, disc: 0, review: 0 },
+    counters: { processed: 0, success: 0, disc: 0, review: 0, notFound: 0 },
     openRuns: new Set(),
     openDetails: new Set()
   };
@@ -246,12 +246,15 @@
   //   successful_count         = VERIFIED + RECORD_FOUND
   //   discrepancy_count        = DISCREPANCY_FOUND only
   //   needs_human_review_count = NEEDS_HUMAN_REVIEW only
-  // These outcome categories are mutually exclusive. NO_MATCHING_RECORD and
-  // INPUT_ERROR contribute to Processed only. `review_required` remains an
-  // independent internal flag and is not used for the Needs Human Review card.
+  //   Not Found                = NO_MATCHING_RECORD only
+  //                              (verification_outcome_counts.NO_MATCHING_RECORD)
+  // These outcome categories are mutually exclusive. INPUT_ERROR contributes
+  // to Processed only, so Processed may exceed the sum of the other cards.
+  // `review_required` remains an independent internal flag and is not used for
+  // the Needs Human Review card.
   function recomputeCounters() {
     const seen = new Set();
-    const next = { processed: 0, success: 0, disc: 0, review: 0 };
+    const next = { processed: 0, success: 0, disc: 0, review: 0, notFound: 0 };
     state.runs.forEach((run) => {
       run.results.forEach((result, key) => {
         const identity = run.runId + ":" + key;
@@ -263,6 +266,7 @@
           case "RECORD_FOUND": next.success += 1; break;
           case "DISCREPANCY_FOUND": next.disc += 1; break;
           case "NEEDS_HUMAN_REVIEW": next.review += 1; break;
+          case "NO_MATCHING_RECORD": next.notFound += 1; break;
           default: break;
         }
       });
@@ -599,7 +603,7 @@
     state.openDetails.clear();
     state.notice = "";
     state.runSeq = 0;
-    state.counters = { processed: 0, success: 0, disc: 0, review: 0 };
+    state.counters = { processed: 0, success: 0, disc: 0, review: 0, notFound: 0 };
     renderAll();
   }
 
@@ -662,10 +666,19 @@
     return true;
   }
 
+  // Every timeline entry gets a per-run id at the moment its real SSE event is
+  // accepted, so the Live Activity renderer can append new entries without
+  // re-creating (or re-animating) the ones already shown.
+  function pushTimeline(run, entry) {
+    run.timelineSeq = (run.timelineSeq || 0) + 1;
+    entry.id = run.timelineSeq;
+    run.activity.push(entry);
+  }
+
   function onActivity(run, event) {
     const data = parseEvent(event);
     if (!data || !acceptSequence(run, data.sequence)) return;
-    run.activity.push({
+    pushTimeline(run, {
       stage: data.stage || "activity",
       message: data.message || "",
       timestamp: data.timestamp || null,
@@ -679,8 +692,23 @@
     if (!data || !acceptSequence(run, data.sequence)) return;
     const result = data.result;
     if (result && result.source_row_number != null) {
-      run.results.set(String(result.source_row_number), result);
+      const rowKey = String(result.source_row_number);
+      run.results.set(rowKey, result);
       recountRun(run);
+      // One record-completion timeline entry per processed record, driven by
+      // the authoritative verification_result. Sequence replay is already
+      // rejected by acceptSequence; the row set additionally guards against a
+      // record being described twice (e.g. after snapshot recovery + replay).
+      if (!run.outcomeRows) run.outcomeRows = new Set();
+      if (!run.outcomeRows.has(rowKey)) {
+        run.outcomeRows.add(rowKey);
+        pushTimeline(run, {
+          kind: "outcome",
+          row: result.source_row_number,
+          position: run.outcomeRows.size,
+          timestamp: data.timestamp || null
+        });
+      }
     }
     renderUpload();
     renderActivity();
@@ -708,7 +736,7 @@
       run.error = data.message || "The run failed.";
     }
 
-    run.activity.push({
+    pushTimeline(run, {
       stage: event.type,
       message: data.message || terminalDefault(event.type),
       timestamp: data.timestamp || null,
@@ -805,21 +833,184 @@
     return String(stage || "").replace(/_/g, " ");
   }
 
-  function ev(cls, time, desc, sub, pend) {
-    const icon = cls === "cur" ? '<span class="spin" aria-hidden="true"></span>'
-      : cls === "ok" ? ICON.check
-      : cls === "warn" ? ICON.warn
-      : cls === "err" ? ICON.cross
-      : '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><circle cx="12" cy="12" r="9"/></svg>';
-    return `<div class="ev ${pend ? "pend" : ""}"><div class="ev-rail"><span class="ev-ic ${cls}">${icon}</span><span class="ev-line"></span></div><div class="ev-body"><div class="ev-top"><span class="ev-t">${esc(time)}</span><span class="ev-d">${esc(desc)}</span></div>${sub ? `<div class="ev-s">${esc(sub)}</div>` : ""}</div></div>`;
+  const NEUTRAL_NODE = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><circle cx="12" cy="12" r="9"/></svg>';
+  const NOT_FOUND_NODE = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="M6 12h12" stroke-linecap="round"/></svg>';
+
+  function activityIcon(cls) {
+    return cls === "ok" ? ICON.check : cls === "warn" ? ICON.warn : cls === "err" ? ICON.cross : NEUTRAL_NODE;
   }
 
-  function activityTimelineHtml(run) {
-    return run.activity.map((item) => {
-      const sub = stageLabel(item.stage) + (item.row != null ? ` · row ${item.row}` : "");
-      return ev(activityClass(item.stage), formatTime(item.timestamp), item.message, sub);
-    }).join("");
+  // Record-completion treatment per authoritative verification_outcome:
+  // node class (status circle) and tinted card class.
+  const OUTCOME_TIMELINE = {
+    VERIFIED: { node: "ok", card: "ok" },
+    RECORD_FOUND: { node: "ok", card: "ok" },
+    DISCREPANCY_FOUND: { node: "err", card: "disc" },
+    NEEDS_HUMAN_REVIEW: { node: "warn", card: "warn" },
+    NO_MATCHING_RECORD: { node: "nf", card: "nf" },
+    INPUT_ERROR: { node: "err", card: "err" }
+  };
+
+  // The `record_outcome` activity milestone reports the intermediate
+  // acquisition status (e.g. PDF_DOWNLOADED) for a record whose final
+  // verification_result follows immediately. The result entry represents that
+  // completion, so the milestone is kept in run.activity but not rendered twice.
+  function timelineItems(run) {
+    return run.activity.filter((item) => item.stage !== "record_outcome");
   }
+
+  // Concise relevant fact for a completion entry, using only backend data.
+  function outcomeEntrySub(result) {
+    const findings = result.findings || [];
+    const finding = findings.find((f) => f && COMPARISON_FINDING_CODES.has(f.code) && hasText(f.message)) ||
+      findings.find((f) => f && hasText(f.message));
+    if (finding) return String(finding.message).trim();
+    const summary = result.comparison_summary;
+    if (summary && summary.compared > 0) return `${summary.matched} of ${summary.compared} compared fields matched`;
+    return "";
+  }
+
+  function timelineEntryHtml(run, item, index, count, enter) {
+    const animate = enter && !prefersReducedMotion();
+    const inCls = index === 0 ? "none" : "done" + (animate ? " grow" : "");
+    const lineCls = index === count - 1 ? "none" : "done";
+    const isOutcome = item.kind === "outcome";
+    let node;
+    let icon;
+    let bodyCls = "ev-body";
+    let title;
+    let sub;
+
+    if (isOutcome) {
+      const result = run.results.get(String(item.row)) || {};
+      const look = OUTCOME_TIMELINE[result.verification_outcome] || OUTCOME_TIMELINE.NEEDS_HUMAN_REVIEW;
+      const input = result.input_record || {};
+      const source = (result.post_processing && result.post_processing.source_fields) || {};
+      const who = displayName(input, source) || input.license_number || source.license_number || `Row ${item.row}`;
+      const position = `Record ${item.position}${run.recordCount ? ` of ${run.recordCount}` : ""}`;
+      node = look.node;
+      icon = node === "nf" ? NOT_FOUND_NODE : activityIcon(node);
+      bodyCls += ` ev-out ${look.card}`;
+      title = `${position} · ${who} — ${outcomeMeta(result).label}`;
+      sub = outcomeEntrySub(result);
+    } else {
+      node = activityClass(item.stage);
+      icon = activityIcon(node);
+      title = item.message;
+      sub = stageLabel(item.stage) + (item.row != null ? ` · row ${item.row}` : "");
+    }
+
+    return `<div class="ev${isOutcome ? " ev-o" : ""}${animate ? " enter" : ""}" data-tl="${item.id}">` +
+      `<div class="ev-rail"><span class="ev-in ${inCls}"></span><span class="ev-ic ${node}">${icon}</span><span class="ev-line ${lineCls}"></span></div>` +
+      `<div class="${bodyCls}"><div class="ev-top"><span class="ev-t">${esc(formatTime(item.timestamp))}</span><span class="ev-d">${esc(title)}</span></div>` +
+      `${sub ? `<div class="ev-s">${esc(sub)}</div>` : ""}</div></div>`;
+  }
+
+  /* ---------- motion & auto-follow ---------- */
+  const reducedMotionQuery = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+  function prefersReducedMotion() {
+    return Boolean(reducedMotionQuery && reducedMotionQuery.matches);
+  }
+
+  // Auto-follow for the Live Activity log container only. `programmatic` marks
+  // our own smooth scroll so its intermediate scroll events are not mistaken
+  // for the user scrolling up.
+  const follow = { on: true, programmatic: false };
+
+  function bindFollow(timeline) {
+    const userIntent = () => { follow.programmatic = false; };
+    ["wheel", "touchstart", "pointerdown", "keydown"].forEach((type) => {
+      timeline.addEventListener(type, userIntent, { passive: true });
+    });
+    timeline.addEventListener("scroll", () => {
+      const atBottom = timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight <= 24;
+      if (follow.programmatic) {
+        if (atBottom) follow.programmatic = false;
+        return;
+      }
+      follow.on = atBottom;   // scrolled up: pause; back at the bottom: resume
+    }, { passive: true });
+  }
+
+  function scrollToLatest(timeline, smooth) {
+    const target = timeline.scrollHeight - timeline.clientHeight;
+    if (target <= timeline.scrollTop + 1) return;
+    follow.programmatic = true;
+    timeline.scrollTo({ top: target, behavior: smooth && !prefersReducedMotion() ? "smooth" : "auto" });
+  }
+
+  /* ---------- current-step glow ---------- */
+  // The glow marks the latest reported activity while execution is ongoing.
+  // Backend activity events are milestones, so the node keeps its own status
+  // icon (no spinner) and no claim is made that a specific operation is still
+  // running. Completion entries, terminal runs, disconnects and unavailable
+  // runs never glow.
+  function glowTargetId(run, items) {
+    const live = !run.terminal && !run.unavailable &&
+      (run.status === "RUNNING" || run.status === "STOP_REQUESTED") &&
+      state.transient !== "reconnecting";
+    if (!live || !items.length) return null;
+    const last = items[items.length - 1];
+    return last.kind === "outcome" ? null : last.id;
+  }
+
+  function applyGlow(timeline, run, items) {
+    const target = glowTargetId(run, items);
+    timeline.querySelectorAll(".ev-ic.glow").forEach((el) => {
+      if (Number(el.closest(".ev").getAttribute("data-tl")) !== target) el.classList.remove("glow");
+    });
+    if (target != null) {
+      const node = timeline.querySelector(`.ev[data-tl="${target}"] .ev-ic`);
+      if (node) node.classList.add("glow");   // no-op if already glowing: no restart
+    }
+  }
+
+  // Append-only timeline update: existing nodes stay in the DOM (stable, no
+  // re-animation); only genuinely new entries are added. Falls back to a full
+  // rebuild when the run changes or the rendered list is not a prefix.
+  function updateTimeline(content, run) {
+    const items = timelineItems(run);
+    let timeline = content.querySelector(".timeline");
+    const sameRun = Boolean(timeline) && timeline.getAttribute("data-run") === run.runId;
+    const renderedIds = sameRun ? Array.from(timeline.children).map((el) => Number(el.getAttribute("data-tl"))) : null;
+    const isPrefix = Boolean(renderedIds) && renderedIds.length <= items.length &&
+      renderedIds.every((id, i) => items[i].id === id);
+
+    if (!isPrefix) {
+      const previousScroll = sameRun ? timeline.scrollTop : null;
+      if (!sameRun) follow.on = true;
+      content.innerHTML = `<div class="timeline" role="log" tabindex="0" aria-label="Current run activity" data-run="${esc(run.runId)}">` +
+        items.map((item, i) => timelineEntryHtml(run, item, i, items.length, false)).join("") + `</div>`;
+      timeline = content.querySelector(".timeline");
+      bindFollow(timeline);
+      applyGlow(timeline, run, items);
+      if (follow.on) scrollToLatest(timeline, false);
+      else if (previousScroll != null) timeline.scrollTop = previousScroll;
+      return;
+    }
+
+    if (renderedIds.length < items.length) {
+      const previousLast = timeline.lastElementChild;
+      if (previousLast) {
+        // Extend the green connector from the former last node towards the new one.
+        const line = previousLast.querySelector(".ev-line");
+        if (line) line.className = "ev-line done" + (prefersReducedMotion() ? "" : " grow");
+      }
+      timeline.insertAdjacentHTML("beforeend", items.slice(renderedIds.length)
+        .map((item, k) => timelineEntryHtml(run, item, renderedIds.length + k, items.length, true)).join(""));
+      applyGlow(timeline, run, items);
+      if (follow.on) scrollToLatest(timeline, true);
+      return;
+    }
+
+    applyGlow(timeline, run, items);
+  }
+
+  // Live Activity keeps two stable children: the notice and the content, so a
+  // notice change never re-creates the timeline.
+  activityBody.innerHTML = '<div class="act-notice"></div><div class="act-content"></div>';
+  const activityNotice = activityBody.querySelector(".act-notice");
+  const activityContent = activityBody.querySelector(".act-content");
 
   function renderActivity() {
     const run = activeRun() || state.currentRun;
@@ -851,9 +1042,6 @@
     }
     setStatus(label, cls, spin);
 
-    const timeline = activityBody.querySelector(".timeline");
-    const previousScroll = timeline ? timeline.scrollTop : null;
-
     let progress = "";
     if (run && !isTerminal(run.status) && !run.unavailable && run.recordCount > 0) {
       const done = run.processedCount;
@@ -868,25 +1056,24 @@
     }
     batchProgress.innerHTML = progress;
 
-    const notice = state.notice
+    activityNotice.innerHTML = state.notice
       ? `<div class="callout err"><span class="ic">${ICON.warn}</span><div><span class="lab">Notice</span>${esc(state.notice)}</div></div>`
       : "";
 
-    let body = "";
+    if (!(busy && !run) && run && timelineItems(run).length) {
+      updateTimeline(activityContent, run);
+      return;
+    }
+
+    let body;
     if (busy && !run) {
       body = `<div class="empty"><div class="ic">${state.transient === "uploading" ? ICON.excel : ICON.globe}</div><p>${state.transient === "uploading" ? "Uploading the workbook to the local backend…" : "Starting the orchestration run…"}</p></div>`;
-    } else if (run && run.activity.length) {
-      body = `<div class="timeline" role="log" tabindex="0" aria-label="Current run activity">${activityTimelineHtml(run)}</div>`;
     } else if (run) {
       body = `<div class="empty"><div class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 7v5l3 2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="12" r="9"/></svg></div><p>${isTerminal(run.status) || run.unavailable ? "No activity events were retained for this run." : "Waiting for backend activity events…"}</p></div>`;
     } else {
       body = `<div class="empty"><div class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 7v5l3 2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="12" r="9"/></svg></div><p>No verification activity yet. Start a verification to view live progress.</p></div>`;
     }
-
-    activityBody.innerHTML = notice + body;
-
-    const nextTimeline = activityBody.querySelector(".timeline");
-    if (nextTimeline && previousScroll != null) nextTimeline.scrollTop = previousScroll;
+    activityContent.innerHTML = body;
   }
 
   /* ============================================================
@@ -1043,12 +1230,16 @@
     const statusMeta = run.unavailable
       ? { label: "Unavailable", cls: "err" }
       : runStatusMeta(run.status);
-    const parts = [tag(statusMeta.cls, statusMeta.label)];
+    // Order per the approved design: record count, outcome counts, then the
+    // run status badge last (rightmost).
+    const parts = [];
     if (run.recordCount) parts.push(`<span class="mini">${run.processedCount} / ${run.recordCount} records</span>`);
     const c = runOutcomeCounts(run);
     if (c.success) parts.push(tag("ok", `${c.success} successful`));
     if (c.disc) parts.push(tag("err", `${c.disc} discrepanc${c.disc === 1 ? "y" : "ies"}`));
     if (c.review) parts.push(tag("warn", `${c.review} needs human review`));
+    if (c.notFound) parts.push(tag("neutral", `${c.notFound} not found`));
+    parts.push(tag(statusMeta.cls, statusMeta.label));
     return parts.join("");
   }
 
@@ -1382,6 +1573,7 @@
     setStatVal("#sumSuccess", c.success, "ok");
     setStatVal("#sumDisc", c.disc, "err");
     setStatVal("#sumReview", c.review, "warn");
+    setStatVal("#sumNotFound", c.notFound, "nf");
 
     $("#resSub").textContent = `Current session · ${state.runs.length} verification run${state.runs.length === 1 ? "" : "s"}`;
 
