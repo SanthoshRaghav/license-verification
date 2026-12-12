@@ -16,6 +16,7 @@ from uuid import uuid4
 from .contract import (
     ActivityEvent,
     VerificationOutcome,
+    VerificationOutcomeCode,
     VerificationRecord,
 )
 from .orchestrator import OrchestrationConfig, Orchestrator
@@ -204,13 +205,7 @@ class RunState:
             "run_id": self.run_id,
             "status": self.status.value,
             "mode": self.config.mode,
-            "record_count": self.record_count,
-            "processed_count": self.processed_count,
-            "unprocessed_count": self.unprocessed_count,
-            "status_counts": self._status_counts(),
-            "review_required_count": sum(
-                1 for outcome in self._outcomes if outcome.review_required
-            ),
+            **self._summary(),
             "results": [_public_result(outcome) for outcome in self._outcomes],
             "error": self.error,
             "created_at": self.created_at,
@@ -280,14 +275,25 @@ class RunState:
         return dict(sorted(counts.items()))
 
     def _summary(self) -> dict[str, Any]:
+        outcome_counts = {
+            code.value: 0 for code in VerificationOutcomeCode
+        }
+        for outcome in self._outcomes:
+            outcome_counts[outcome.verification_outcome.value] += 1
+
+        review_required_count = sum(
+            1 for outcome in self._outcomes if outcome.review_required
+        )
+        successful_count = (
+            outcome_counts[VerificationOutcomeCode.VERIFIED.value]
+            + outcome_counts[VerificationOutcomeCode.RECORD_FOUND.value]
+        )
         return {
             "record_count": self.record_count,
             "processed_count": self.processed_count,
             "unprocessed_count": self.unprocessed_count,
             "status_counts": self._status_counts(),
-            "review_required_count": sum(
-                1 for outcome in self._outcomes if outcome.review_required
-            ),
+            "review_required_count": review_required_count,
             "input_validation_error_count": sum(
                 1
                 for outcome in self._outcomes
@@ -298,6 +304,12 @@ class RunState:
                 for outcome in self._outcomes
                 if outcome.status.value == "PDF_DOWNLOADED"
             ),
+            "verification_outcome_counts": outcome_counts,
+            "successful_count": successful_count,
+            "discrepancy_count": outcome_counts[
+                VerificationOutcomeCode.DISCREPANCY_FOUND.value
+            ],
+            "needs_human_review_count": review_required_count,
         }
 
     def _finish_terminal(self, event: str, message: str) -> None:

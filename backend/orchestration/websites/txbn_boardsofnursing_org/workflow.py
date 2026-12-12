@@ -6,6 +6,8 @@ import asyncio
 import logging
 import re
 import uuid
+from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -145,6 +147,7 @@ async def run_workflow(
             return WorkflowResult(
                 status=OutcomeStatus.REVIEW_REQUIRED,
                 message=security_message,
+                source_visited=True,
             )
 
         early_outcome = await _evaluate_results(
@@ -161,7 +164,11 @@ async def run_workflow(
                 f"Search outcome: {early_outcome.status.value}.",
                 source_row_number=record.source_row_number,
             )
-            return early_outcome
+            return replace(
+                early_outcome,
+                source_visited=True,
+                source_retrieved_at=_utc_now(),
+            )
 
         emit_activity(
             activity,
@@ -536,6 +543,8 @@ async def _download_report(
             status=OutcomeStatus.REVIEW_REQUIRED,
             message="The report page did not confirm the requested search inputs.",
             details={"search_method": request.search_method.value},
+            source_visited=True,
+            source_retrieved_at=_utc_now(),
         )
 
     await session.click(
@@ -589,7 +598,13 @@ async def _download_report(
         message="The matching license record was found and the report PDF was downloaded.",
         pdf_path=pdf_path,
         details=details,
+        source_visited=True,
+        source_retrieved_at=_utc_now(),
     )
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def _reported_total(body_text: str) -> int | None:

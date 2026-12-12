@@ -107,6 +107,31 @@ class ComparisonOutcome(str, Enum):
     UNCERTAIN = "UNCERTAIN"
 
 
+class ComparisonScope(str, Enum):
+    """Whether a record supplied only search criteria or additional claims."""
+
+    UNKNOWN = "UNKNOWN"
+    LOOKUP_ONLY = "LOOKUP_ONLY"
+    COMPARISON = "COMPARISON"
+
+
+class VerificationOutcomeCode(str, Enum):
+    """Authoritative information-verification outcome for one record.
+
+    This is separate from the acquisition ``OutcomeStatus`` and the legacy
+    ``VerificationStatus``. It describes whether supplied information matched
+    the official source; it is not a licence-standing, eligibility or
+    active-status determination.
+    """
+
+    VERIFIED = "VERIFIED"
+    RECORD_FOUND = "RECORD_FOUND"
+    DISCREPANCY_FOUND = "DISCREPANCY_FOUND"
+    NEEDS_HUMAN_REVIEW = "NEEDS_HUMAN_REVIEW"
+    NO_MATCHING_RECORD = "NO_MATCHING_RECORD"
+    INPUT_ERROR = "INPUT_ERROR"
+
+
 @dataclass(frozen=True)
 class ActivityEvent:
     """Engine- and transport-neutral activity milestone."""
@@ -255,6 +280,82 @@ class PostProcessingResult:
 
 
 @dataclass(frozen=True)
+class ComparisonSummary:
+    """Counts derived once from a record's field-comparison list."""
+
+    matched: int = 0
+    mismatched: int = 0
+    not_supplied: int = 0
+    missing_source: int = 0
+    uncertain: int = 0
+
+    @property
+    def compared(self) -> int:
+        """Supplied field entries evaluated, including missing/uncertain."""
+        return self.matched + self.mismatched + self.missing_source + self.uncertain
+
+    def as_dict(self) -> dict[str, int]:
+        return {
+            "compared": self.compared,
+            "matched": self.matched,
+            "mismatched": self.mismatched,
+            "not_supplied": self.not_supplied,
+            "missing_source": self.missing_source,
+            "uncertain": self.uncertain,
+        }
+
+
+@dataclass(frozen=True)
+class VerificationFinding:
+    """One concise, business-facing finding for a record."""
+
+    code: str
+    field: str = ""
+    supplied: str = ""
+    source: str = ""
+    message: str = ""
+
+    def as_dict(self) -> dict[str, str]:
+        return {
+            "code": self.code,
+            "field": self.field,
+            "supplied": self.supplied,
+            "source": self.source,
+            "message": self.message,
+        }
+
+
+@dataclass(frozen=True)
+class SourceEvidence:
+    """Verified configuration and observed execution facts for source evidence."""
+
+    authority: str = ""
+    website_id: str = ""
+    official_url: str = ""
+    submitted_url: str = ""
+    visited: bool | None = None
+    retrieved_at: str | None = None
+    completed_at: str | None = None
+    source_fields_available: bool = False
+    pdf_available: bool = False
+    pdf_filename: str | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "authority": self.authority,
+            "website_id": self.website_id,
+            "official_url": self.official_url,
+            "submitted_url": self.submitted_url,
+            "visited": self.visited,
+            "retrieved_at": self.retrieved_at,
+            "completed_at": self.completed_at,
+            "source_fields_available": self.source_fields_available,
+            "pdf_available": self.pdf_available,
+            "pdf_filename": self.pdf_filename,
+        }
+
+
+@dataclass(frozen=True)
 class VerificationRecord:
     """One incoming workbook record."""
 
@@ -281,6 +382,8 @@ class WorkflowResult:
     message: str
     pdf_path: Path | None = None
     details: dict[str, str] = field(default_factory=dict)
+    source_visited: bool = False
+    source_retrieved_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -302,6 +405,15 @@ class VerificationOutcome:
     verification_status: VerificationStatus = VerificationStatus.NOT_APPLICABLE
     review_reason: str = ""
     validation_errors: tuple[ValidationIssue, ...] = ()
+    verification_outcome: VerificationOutcomeCode = (
+        VerificationOutcomeCode.NEEDS_HUMAN_REVIEW
+    )
+    search_criteria: tuple[str, ...] = ()
+    comparison_fields_supplied: tuple[str, ...] = ()
+    comparison_scope: ComparisonScope = ComparisonScope.UNKNOWN
+    comparison_summary: ComparisonSummary | None = None
+    findings: tuple[VerificationFinding, ...] = ()
+    source_evidence: SourceEvidence | None = None
 
     def as_dict(self) -> dict[str, Any]:
         """Return a JSON-serializable representation for later API/SSE use.
@@ -330,6 +442,21 @@ class VerificationOutcome:
             "verification_status": self.verification_status.value,
             "review_reason": self.review_reason,
             "validation_errors": [issue.as_dict() for issue in self.validation_errors],
+            "verification_outcome": self.verification_outcome.value,
+            "search_criteria": list(self.search_criteria),
+            "comparison_fields_supplied": list(self.comparison_fields_supplied),
+            "comparison_scope": self.comparison_scope.value,
+            "comparison_summary": (
+                self.comparison_summary.as_dict()
+                if self.comparison_summary is not None
+                else None
+            ),
+            "findings": [finding.as_dict() for finding in self.findings],
+            "source_evidence": (
+                self.source_evidence.as_dict()
+                if self.source_evidence is not None
+                else None
+            ),
         }
 
 
@@ -426,6 +553,14 @@ class WebsiteConfig:
     extractor: Callable[[str], SourceFields]
     comparison_fields: frozenset[str]
     validate_record: Callable[[VerificationRecord], ValidationResult]
+    authority: str = ""
+    search_criteria: Callable[[VerificationRecord], tuple[str, ...]] | None = None
+
+    def criteria_for(self, record: VerificationRecord) -> tuple[str, ...]:
+        """Return the website's actual search criteria for one record."""
+        if self.search_criteria is None:
+            return ()
+        return tuple(self.search_criteria(record))
 
     def matches(self, raw_url: str) -> bool:
         """Return whether the URL is the approved HTTPS website URL."""
