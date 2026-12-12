@@ -274,6 +274,9 @@ table { width: 100%; border-collapse: collapse; }
 .comments .lab { font-weight: 700; color: var(--error); display: block; margin-bottom: 3px; font-size: 12px; }
 .comments.ok .lab { color: var(--success); }
 .comments b { color: var(--error); }
+.comments .cmt { margin-top: 7px; display: flex; gap: 8px; align-items: baseline; }
+.comments .cmt:first-of-type { margin-top: 2px; }
+.comments .cmt .tag { flex: none; }
 
 /* ---------- Source evidence ---------- */
 .evid { margin-top: 14px; border: 1px solid var(--border); border-radius: 9px; padding: 13px 15px; background: var(--surface); }
