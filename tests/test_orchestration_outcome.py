@@ -484,7 +484,7 @@ class OutcomeSerializationAndEvidenceTests(unittest.TestCase):
 
 
 class SummaryCountTests(unittest.TestCase):
-    def test_counts_use_unique_completed_outcomes_and_overlap(self) -> None:
+    def test_counts_use_unique_completed_outcomes_and_exclusive_categories(self) -> None:
         records = (
             _record(source_row_number=1, license_status="Delinquent"),
             _record(source_row_number=2),
@@ -591,7 +591,8 @@ class SummaryCountTests(unittest.TestCase):
         self.assertEqual(summary["processed_count"], 6)
         self.assertEqual(summary["successful_count"], 2)
         self.assertEqual(summary["discrepancy_count"], 1)
-        self.assertEqual(summary["needs_human_review_count"], 2)
+        self.assertEqual(summary["needs_human_review_count"], 1)
+        self.assertEqual(summary["review_required_count"], 2)
         self.assertEqual(
             summary["verification_outcome_counts"],
             {
@@ -605,6 +606,89 @@ class SummaryCountTests(unittest.TestCase):
         )
         self.assertEqual(summary["input_validation_error_count"], 1)
         self.assertEqual(summary["pdf_downloaded_count"], 4)
+
+    def test_representative_outcome_counters_are_mutually_exclusive(self) -> None:
+        records = (
+            _record(source_row_number=1, license_status="Delinquent"),
+            _record(source_row_number=2, license_status="Active"),
+            _record(source_row_number=3, current_issue_date="01/01/2020"),
+            _record(source_row_number=4),
+        )
+        run = RunState(records, OrchestrationConfig())
+        comparisons_match = (
+            _comparison("license_number", ComparisonOutcome.MATCH, "640336", "640336"),
+            _comparison("license_type", ComparisonOutcome.MATCH, "RN", "RN"),
+            _comparison("license_status", ComparisonOutcome.MATCH, "Delinquent", "Delinquent"),
+        )
+        comparisons_mismatch = (
+            _comparison("license_number", ComparisonOutcome.MATCH, "640336", "640336"),
+            _comparison("license_type", ComparisonOutcome.MATCH, "RN", "RN"),
+            _comparison("license_status", ComparisonOutcome.MISMATCH, "Active", "Delinquent"),
+        )
+        comparisons_missing = (
+            _comparison("license_number", ComparisonOutcome.MATCH, "640336", "640336"),
+            _comparison("license_type", ComparisonOutcome.MATCH, "RN", "RN"),
+            _comparison("current_issue_date", ComparisonOutcome.MISSING_SOURCE, "01/01/2020", ""),
+        )
+
+        def pdf_outcome(record, comparisons, *, review=False):
+            return Orchestrator(OrchestrationConfig())._outcome(
+                record,
+                OutcomeStatus.PDF_DOWNLOADED,
+                "Synthetic representative outcome.",
+                website_id=TEXAS_WEBSITE.website_id,
+                website_authority=TEXAS_WEBSITE.authority,
+                official_url=TEXAS_WEBSITE.approved_url,
+                search_criteria=("license_number", "license_type"),
+                post_processing=_pp(
+                    review_required=review,
+                    comparisons=comparisons,
+                ),
+                started=time.perf_counter(),
+            )
+
+        verified = pdf_outcome(records[0], comparisons_match)
+        discrepancy = pdf_outcome(
+            records[1],
+            comparisons_mismatch,
+            review=True,
+        )
+        review = pdf_outcome(records[2], comparisons_missing, review=True)
+        no_match = Orchestrator(OrchestrationConfig())._outcome(
+            records[3],
+            OutcomeStatus.NO_MATCH,
+            "No matching record.",
+            website_id=TEXAS_WEBSITE.website_id,
+            website_authority=TEXAS_WEBSITE.authority,
+            official_url=TEXAS_WEBSITE.approved_url,
+            search_criteria=("license_number", "license_type"),
+            source_visited=True,
+            started=time.perf_counter(),
+        )
+
+        for record, outcome in zip(
+            records,
+            (verified, discrepancy, review, no_match),
+        ):
+            run.on_record(record, outcome)
+
+        summary = run.snapshot()
+        self.assertEqual(summary["processed_count"], 4)
+        self.assertEqual(summary["successful_count"], 1)
+        self.assertEqual(summary["discrepancy_count"], 1)
+        self.assertEqual(summary["needs_human_review_count"], 1)
+        self.assertEqual(summary["review_required_count"], 2)
+        self.assertEqual(
+            summary["verification_outcome_counts"],
+            {
+                "VERIFIED": 1,
+                "RECORD_FOUND": 0,
+                "DISCREPANCY_FOUND": 1,
+                "NEEDS_HUMAN_REVIEW": 1,
+                "NO_MATCHING_RECORD": 1,
+                "INPUT_ERROR": 0,
+            },
+        )
 
     def test_failed_summary_does_not_count_unprocessed_as_failures(self) -> None:
         records = (_record(source_row_number=1), _record(source_row_number=2))

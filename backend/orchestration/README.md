@@ -935,11 +935,15 @@ Snapshot shape includes `run_id`, `status`, `mode`, `record_count`,
 these count fields agree with the snapshot.
 
 `successful_count` is `VERIFIED + RECORD_FOUND`. `discrepancy_count` counts
-records whose final outcome is `DISCREPANCY_FOUND`, not mismatch fields.
-`needs_human_review_count` counts review-required records, including
-discrepancies. The counters intentionally overlap and do not sum to
-`processed_count`; `INPUT_ERROR` and `NO_MATCHING_RECORD` count as processed
-but not successful, discrepancy or review.
+only records whose final outcome is `DISCREPANCY_FOUND`, not mismatch fields.
+`needs_human_review_count` counts only `NEEDS_HUMAN_REVIEW`. These three
+outcome counters are mutually exclusive; a `DISCREPANCY_FOUND` record is not
+also counted as Needs Human Review. `INPUT_ERROR` and `NO_MATCHING_RECORD`
+count as processed but not successful, discrepancy or review.
+
+`review_required_count` remains an independent internal count of every record
+with the `review_required` flag. It is not the Needs Human Review card and can
+be larger because discrepancies also require review.
 
 ### Frontend integration
 
@@ -970,17 +974,18 @@ The frontend (`frontend/index.html`, `frontend/script.js`,
 - no screenshot modal, screenshot control or PDF link exists. `pdf_filename`
   is shown as an artifact reference only.
 
-Counters are derived from received public results across the session:
-`Processed` is the count of unique record outcomes, `PDF Retrieved` counts
-`PDF_DOWNLOADED`, `Discrepancies` counts records with at least one `MISMATCH`,
-and `Needs Review` uses `review_required` / `verification_status`. Input
-validation errors remain visible as row-level outcomes and are not added to
-`Needs Review` unless the backend marks them for review. The counters overlap.
+Counters are derived from the authoritative `verification_outcome` across the
+session: `Processed` counts every unique record outcome, `Successful` counts
+`VERIFIED + RECORD_FOUND`, `Discrepancies` counts `DISCREPANCY_FOUND` only,
+and `Needs Human Review` counts `NEEDS_HUMAN_REVIEW` only. The three outcome
+categories are mutually exclusive; `NO_MATCHING_RECORD` and `INPUT_ERROR`
+count only toward Processed. The same rules drive the session summary cards and
+each run-header counter. The independent `review_required` flag is preserved
+for backend/API semantics but is not used for the Needs Human Review card.
 
-The current frontend still renders the legacy `status`/`verification_status`
-labels. The new `verification_outcome`, comparison metadata, findings, evidence
-and summary counts are additive backend fields; frontend design alignment is a
-separate follow-up and was not part of this backend change.
+The current frontend consumes the authoritative `verification_outcome`,
+comparison metadata, findings, evidence and summary counts. The legacy
+`status`/`verification_status` fields remain available for compatibility.
 
 Known frontend limitations: run history is not persisted across a page reload;
 there is no run-list or delete endpoint; PDF viewing/download is deferred; an

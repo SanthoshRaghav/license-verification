@@ -243,14 +243,12 @@
   }
 
   // Session counters mirror the backend summary (runs.py `_summary`) exactly:
-  //   successful_count       = VERIFIED + RECORD_FOUND
-  //   discrepancy_count      = DISCREPANCY_FOUND
-  //   needs_human_review_count = sum(review_required)
-  // The backend derives `review_required` from the final outcome via
-  // requires_review(), which is true for both NEEDS_HUMAN_REVIEW *and*
-  // DISCREPANCY_FOUND. That overlap is intentional: a discrepancy record is
-  // counted under both Discrepancies and Needs Human Review. We therefore
-  // count the authoritative `review_required` flag directly, not the outcome.
+  //   successful_count         = VERIFIED + RECORD_FOUND
+  //   discrepancy_count        = DISCREPANCY_FOUND only
+  //   needs_human_review_count = NEEDS_HUMAN_REVIEW only
+  // These outcome categories are mutually exclusive. NO_MATCHING_RECORD and
+  // INPUT_ERROR contribute to Processed only. `review_required` remains an
+  // independent internal flag and is not used for the Needs Human Review card.
   function recomputeCounters() {
     const seen = new Set();
     const next = { processed: 0, success: 0, disc: 0, review: 0 };
@@ -264,9 +262,9 @@
           case "VERIFIED":
           case "RECORD_FOUND": next.success += 1; break;
           case "DISCREPANCY_FOUND": next.disc += 1; break;
+          case "NEEDS_HUMAN_REVIEW": next.review += 1; break;
           default: break;
         }
-        if (result.review_required === true) next.review += 1;
       });
     });
     state.counters = next;
@@ -1022,9 +1020,9 @@
   function pad3(n) { return String(n == null ? 0 : n).padStart(3, "0"); }
 
   // Per-run tally mirroring the backend summary buckets exactly: successful =
-  // VERIFIED + RECORD_FOUND, discrepancies = DISCREPANCY_FOUND, and needs human
-  // review = the authoritative `review_required` flag (which overlaps
-  // discrepancies by design — see recomputeCounters).
+  // VERIFIED + RECORD_FOUND, discrepancies = DISCREPANCY_FOUND only, and
+  // needs human review = NEEDS_HUMAN_REVIEW only. Outcome categories are
+  // mutually exclusive; review_required remains an independent internal flag.
   function runOutcomeCounts(run) {
     const counts = { success: 0, disc: 0, review: 0, notFound: 0, inputError: 0 };
     run.results.forEach((result) => {
@@ -1032,11 +1030,11 @@
         case "VERIFIED":
         case "RECORD_FOUND": counts.success += 1; break;
         case "DISCREPANCY_FOUND": counts.disc += 1; break;
+        case "NEEDS_HUMAN_REVIEW": counts.review += 1; break;
         case "NO_MATCHING_RECORD": counts.notFound += 1; break;
         case "INPUT_ERROR": counts.inputError += 1; break;
         default: break;
       }
-      if (result.review_required === true) counts.review += 1;
     });
     return counts;
   }

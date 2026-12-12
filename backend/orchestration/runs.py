@@ -309,7 +309,9 @@ class RunState:
             "discrepancy_count": outcome_counts[
                 VerificationOutcomeCode.DISCREPANCY_FOUND.value
             ],
-            "needs_human_review_count": review_required_count,
+            "needs_human_review_count": outcome_counts[
+                VerificationOutcomeCode.NEEDS_HUMAN_REVIEW.value
+            ],
         }
 
     def _finish_terminal(self, event: str, message: str) -> None:
