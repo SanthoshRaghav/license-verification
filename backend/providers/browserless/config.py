@@ -32,12 +32,13 @@ DEFAULT_METHOD = "cdp"
 # Documented Browserless regional hosts include production-sfo (US West),
 # production-lon (Europe UK) and production-ams (Europe Amsterdam).
 # Only the currently approved host is allowed for the CDP connection.
-DEFAULT_ENDPOINT = "wss://production-sfo.browserless.io"
+DEFAULT_ENDPOINT = "wss://production-sfo.browserless.io/stealth"
 CDP_APPROVED_HOSTS = frozenset({"production-sfo.browserless.io"})
+CDP_APPROVED_PATHS = frozenset({"", "/", "/stealth"})
 CDP_ALLOWED_PORT = 443
 
-# Finite bounds for the diagnostic. Values are intentionally code constants,
-# not remote capability guesses.
+# Finite bounds for browser operations. Values are intentionally code
+# constants, not remote capability guesses.
 DEFAULT_CONNECT_TIMEOUT_SECONDS = 15.0
 DEFAULT_NAVIGATION_TIMEOUT_SECONDS = 20.0
 DEFAULT_OVERALL_TIMEOUT_SECONDS = 30.0
@@ -46,7 +47,7 @@ DEFAULT_CLEANUP_TIMEOUT_SECONDS = 10.0
 
 @dataclass(frozen=True)
 class BrowserlessTimeouts:
-    """Bounded timeouts for one diagnostic probe."""
+    """Bounded timeouts shared by diagnostics and browser sessions."""
 
     connect_seconds: float = DEFAULT_CONNECT_TIMEOUT_SECONDS
     navigation_seconds: float = DEFAULT_NAVIGATION_TIMEOUT_SECONDS
@@ -103,8 +104,8 @@ def validate_cdp_endpoint(endpoint: str) -> str | None:
 
     if hostname not in CDP_APPROVED_HOSTS:
         return f"{ENDPOINT_ENV} is not an approved Browserless host."
-    if parts.path not in ("", "/"):
-        return f"{ENDPOINT_ENV} must use the root path only."
+    if parts.path not in CDP_APPROVED_PATHS:
+        return f"{ENDPOINT_ENV} must use the root path or /stealth."
     if parts.query or parts.fragment:
         return f"{ENDPOINT_ENV} must not include a query string or fragment."
     return None
