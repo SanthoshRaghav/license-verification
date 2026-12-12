@@ -168,23 +168,43 @@ a.btn { text-decoration: none; }
 .timeline::-webkit-scrollbar-track { background: transparent; }
 .timeline::-webkit-scrollbar-thumb { background: transparent; border-radius: 999px; }
 .timeline:hover::-webkit-scrollbar-thumb, .timeline:focus-within::-webkit-scrollbar-thumb { background: var(--scrollThumb); }
-.ev { display: flex; gap: 12px; padding: 9px 12px; }
-.ev > div.ev-body, .ev > div:last-child { min-width: 0; }
-.ev-rail { display: flex; flex-direction: column; align-items: center; flex: none; }
-.ev-ic { width: 22px; height: 22px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex: none; background: var(--surface); border: 1px solid var(--border); color: var(--muted); }
+/* Connected timeline: every row's rail stretches the full row height, and is
+   made of an incoming segment, the node and an outgoing segment. Consecutive
+   rows therefore meet on one axis with no gaps, whatever each row's height. */
+.ev { display: flex; gap: 12px; padding: 0 12px; }
+.ev-rail { display: flex; flex-direction: column; align-items: center; flex: none; align-self: stretch; width: 22px; }
+.ev-in { width: 2px; height: 9px; flex: none; background: var(--border); }
+.ev-line { width: 2px; flex: 1 1 auto; min-height: 9px; background: var(--border); }
+.ev-in.done, .ev-line.done { background: var(--success); }
+.ev-in.none, .ev-line.none { background: transparent; }
+.ev-ic { width: 22px; height: 22px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex: none; background: var(--surface); border: 1px solid var(--border); color: var(--muted); box-sizing: border-box; }
 .ev-ic.ok { color: var(--success); border-color: color-mix(in srgb, var(--success) 45%, transparent); background: var(--tintOk); }
 .ev-ic.warn { color: var(--warning); border-color: color-mix(in srgb, var(--warning) 45%, transparent); background: var(--tintWarn); }
 .ev-ic.err { color: var(--error); border-color: color-mix(in srgb, var(--error) 45%, transparent); background: var(--tintErr); }
-.ev-ic.cur { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); background: var(--tintAccent); }
-.ev-ic.cur .spin { width: 11px; height: 11px; border-color: color-mix(in srgb, var(--accent) 40%, transparent); border-top-color: var(--accent); }
-.ev-line { width: 2px; flex: 1; background: var(--border); margin: 2px 0; min-height: 6px; }
-.ev:last-child .ev-line { display: none; }
-.ev.pend .ev-d, .ev.pend .ev-t { color: var(--muted); opacity: .75; }
-.ev-body { padding-bottom: 2px; min-width: 0; overflow-wrap: anywhere; }
+.ev-ic.nf { color: var(--muted); border-color: var(--border); background: color-mix(in srgb, var(--muted) 16%, transparent); }
+.ev-body { flex: 1; min-width: 0; overflow-wrap: anywhere; padding: 9px 0; }
 .ev-top { display: flex; align-items: baseline; gap: 8px; }
 .ev-t { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; flex: none; }
 .ev-d { font-size: 13px; color: var(--text); }
 .ev-s { font-size: 11.5px; color: var(--muted); margin-top: 1px; overflow-wrap: anywhere; }
+/* Record-completion rows: the two rail segments share the row height equally,
+   so the node is centred on the tinted card and the connector stays continuous. */
+.ev.ev-o .ev-in, .ev.ev-o .ev-line { flex: 1 1 0; height: auto; min-height: 5px; }
+.ev.ev-o .ev-body { margin: 5px 0; padding: 6px 10px; border-radius: 7px; }
+.ev-out .ev-d { font-weight: 600; }
+.ev-out.ok { background: var(--tintOk); }
+.ev-out.disc, .ev-out.err { background: var(--tintErr); }
+.ev-out.warn { background: var(--tintWarn); }
+.ev-out.nf { background: color-mix(in srgb, var(--muted) 14%, transparent); }
+/* Progress: the connector grows towards a newly received node. */
+@keyframes tl-grow { from { transform: scaleY(0); } to { transform: scaleY(1); } }
+@keyframes tl-fade { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+.ev-line.grow, .ev-in.grow { transform-origin: top center; animation: tl-grow .18s ease-out both; }
+.ev-in.grow { animation-delay: .14s; }
+.ev.enter .ev-body { animation: tl-fade .24s ease-out .14s both; }
+/* Latest reported step while the run is live: one subtle breathing glow. */
+@keyframes tl-glow { 0%, 100% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--success) 22%, transparent); } 50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--success) 9%, transparent); } }
+.ev-ic.glow { box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 18%, transparent); animation: tl-glow 2.4s ease-in-out infinite; }
 
 .empty { margin-top: 14px; border: 1px dashed var(--border); border-radius: 10px; background: var(--surface2); padding: 30px 20px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 10px; }
 .empty .ic { width: 44px; height: 44px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; color: var(--muted); }
@@ -197,14 +217,15 @@ a.btn { text-decoration: none; }
 .res-sub { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
 .res-act { display: flex; gap: 8px; }
 
-.summary { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 10px; margin-top: 16px; }
+.summary { display: grid; grid-template-columns: repeat(5, minmax(0,1fr)); gap: 10px; margin-top: 16px; }
+@media (max-width: 1180px) { .summary { grid-template-columns: repeat(3, minmax(0,1fr)); } }
 .stat { border: 1px solid var(--border); border-radius: 9px; padding: 12px 14px; background: var(--surface2); }
 .stat-l { font-size: 11.5px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
 .stat-v { font-size: 23px; font-weight: 600; margin-top: 4px; letter-spacing: -.02em; color: var(--muted); }
 .stat-v.has { color: var(--text); }
 .stat .cdot { width: 8px; height: 8px; border-radius: 50%; background: var(--border); }
-.c-proc { background: var(--accent) !important; } .c-ok { background: var(--success) !important; } .c-err { background: var(--error) !important; } .c-warn { background: var(--warning) !important; }
-.stat-v.ok { color: var(--success); } .stat-v.err { color: var(--error); } .stat-v.warn { color: var(--warning); }
+.c-proc { background: var(--accent) !important; } .c-ok { background: var(--success) !important; } .c-err { background: var(--error) !important; } .c-warn { background: var(--warning) !important; } .c-nf { background: var(--muted) !important; }
+.stat-v.ok { color: var(--success); } .stat-v.err { color: var(--error); } .stat-v.warn { color: var(--warning); } .stat-v.nf { color: var(--text2); }
 
 .empty-res { margin-top: 16px; border: 1px dashed var(--border); border-radius: 10px; background: var(--surface2); padding: 44px 20px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 12px; }
 .empty-res .ic { width: 52px; height: 52px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; color: var(--muted); }
@@ -329,6 +350,7 @@ table { width: 100%; border-collapse: collapse; }
   .spin, .pulse { animation: none !important; }
   .bar > span { animation: none !important; transition: none !important; }
   .ibar > span { animation: none !important; left: 0 !important; width: 100% !important; opacity: .5; }
+  .ev-ic.glow, .ev-line.grow, .ev-in.grow, .ev.enter .ev-body { animation: none !important; }
 }
 
 /* ---------- Responsive: tablet / mobile ---------- */
