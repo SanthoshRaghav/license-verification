@@ -142,6 +142,7 @@ label.f { display: block; font-size: 13px; font-weight: 500; color: var(--text2)
 /* ---------- Action buttons ---------- */
 .actions { display: flex; gap: 10px; margin-top: 20px; }
 .btn { border: 1px solid transparent; border-radius: 8px; padding: 10px 16px; font-size: 13.5px; font-weight: 600; display: inline-flex; align-items: center; gap: 8px; color: var(--text2); background: transparent; }
+a.btn { text-decoration: none; }
 .btn.primary { background: var(--btn); color: var(--btnText); }
 .btn.ghost { background: transparent; color: var(--text2); border-color: var(--border); }
 .btn.stop { background: color-mix(in srgb, var(--error) 14%, var(--surface)); color: var(--error); border-color: color-mix(in srgb, var(--error) 45%, transparent); }
@@ -254,6 +255,7 @@ table { width: 100%; border-collapse: collapse; }
 .idrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .idrow .nm { font-size: 15px; font-weight: 700; }
 .idrow .meta { font-size: 12px; color: var(--muted); margin-top: 2px; display: flex; gap: 12px; flex-wrap: wrap; }
+.idrow .tag { font-size: 12px; padding: 5px 11px; }
 .cmpsum { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .cmpsum .c { font-size: 12px; font-weight: 600; padding: 5px 11px; border-radius: 7px; display: inline-flex; align-items: center; gap: 6px; }
 .cmpsum .c.ok { color: var(--success); background: var(--tintOk); }

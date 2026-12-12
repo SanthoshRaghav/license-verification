@@ -18,7 +18,7 @@
       <header class="hdr">
         <div class="hdr-l">
           <div class="hdr-title-row">
-            <h1>License Verification</h1>
+            <h1>Nurse License Verification</h1>
             <span class="poc">POC</span>
           </div>
           <span class="hdr-sub">Automated license lookup and verification</span>
@@ -38,7 +38,7 @@
       <!-- PROTOTYPE STRIP -->
       <div class="proto">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01" stroke-linecap="round"/></svg>
-        <span><b>POC</b> — runs against the local orchestration backend. Browser results depend on live website access; the final business verdict is not implemented.</span>
+        <span><b>POC</b> — verification runs against the orchestration backend and depends on live licensing-website access. Each outcome verifies the information you supplied against the official source; it is not a licence-standing determination.</span>
       </div>
 
       <!-- COLUMNS: INPUT (~42%) + ACTIVITY (~58%) -->
@@ -88,9 +88,9 @@
 
         <div class="summary">
           <div class="stat"><div class="stat-l"><span class="cdot c-proc"></span>Processed</div><div class="stat-v" id="sumProcessed">0</div></div>
-          <div class="stat"><div class="stat-l"><span class="cdot c-ok"></span>PDF Retrieved</div><div class="stat-v" id="sumPdf">0</div></div>
+          <div class="stat"><div class="stat-l"><span class="cdot c-ok"></span>Successful</div><div class="stat-v" id="sumSuccess">0</div></div>
           <div class="stat"><div class="stat-l"><span class="cdot c-err"></span>Discrepancies</div><div class="stat-v" id="sumDisc">0</div></div>
-          <div class="stat"><div class="stat-l"><span class="cdot c-warn"></span>Needs Review</div><div class="stat-v" id="sumReview">0</div></div>
+          <div class="stat"><div class="stat-l"><span class="cdot c-warn"></span>Needs Human Review</div><div class="stat-v" id="sumReview">0</div></div>
         </div>
 
         <!-- Run list (all runs; records of all kinds within each run) -->
