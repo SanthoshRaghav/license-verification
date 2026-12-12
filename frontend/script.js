@@ -74,6 +74,7 @@
   function isTerminal(status) { return TERMINAL.has(status); }
   function isReviewResult(result) {
     return Boolean(result) && (
+      result.verification_outcome === "NEEDS_HUMAN_REVIEW" ||
       result.review_required === true ||
       result.verification_status === "REVIEW_REQUIRED"
     );
@@ -129,7 +130,8 @@
     notice: "",                 // runtime message (start/stream/stop errors)
     currentRun: null,           // newest run; kept after terminal for activity display
     runs: [],                   // newest first; this page session only
-    counters: { processed: 0, pdf: 0, disc: 0, review: 0 },
+    runSeq: 0,                  // per-session sequential run number (#001, #002, …)
+    counters: { processed: 0, success: 0, disc: 0, review: 0 },
     openRuns: new Set(),
     openDetails: new Set()
   };
@@ -199,6 +201,8 @@
       summary: null
     };
     mergeSnapshot(run, snapshot);
+    state.runSeq += 1;
+    run.seq = state.runSeq;
     state.runs.unshift(run);
     state.openRuns.add(run.runId);
     state.currentRun = run;
@@ -238,19 +242,31 @@
     run.unprocessedCount = Math.max(run.recordCount - run.processedCount, 0);
   }
 
+  // Session counters mirror the backend summary (runs.py `_summary`) exactly:
+  //   successful_count       = VERIFIED + RECORD_FOUND
+  //   discrepancy_count      = DISCREPANCY_FOUND
+  //   needs_human_review_count = sum(review_required)
+  // The backend derives `review_required` from the final outcome via
+  // requires_review(), which is true for both NEEDS_HUMAN_REVIEW *and*
+  // DISCREPANCY_FOUND. That overlap is intentional: a discrepancy record is
+  // counted under both Discrepancies and Needs Human Review. We therefore
+  // count the authoritative `review_required` flag directly, not the outcome.
   function recomputeCounters() {
     const seen = new Set();
-    const next = { processed: 0, pdf: 0, disc: 0, review: 0 };
+    const next = { processed: 0, success: 0, disc: 0, review: 0 };
     state.runs.forEach((run) => {
       run.results.forEach((result, key) => {
         const identity = run.runId + ":" + key;
         if (seen.has(identity)) return;
         seen.add(identity);
         next.processed += 1;
-        if (result.status === "PDF_DOWNLOADED") next.pdf += 1;
-        const comparisons = (result.post_processing && result.post_processing.comparisons) || [];
-        if (comparisons.some((item) => item.outcome === "MISMATCH")) next.disc += 1;
-        if (isReviewResult(result)) next.review += 1;
+        switch (result.verification_outcome) {
+          case "VERIFIED":
+          case "RECORD_FOUND": next.success += 1; break;
+          case "DISCREPANCY_FOUND": next.disc += 1; break;
+          default: break;
+        }
+        if (result.review_required === true) next.review += 1;
       });
     });
     state.counters = next;
@@ -584,7 +600,8 @@
     state.openRuns.clear();
     state.openDetails.clear();
     state.notice = "";
-    state.counters = { processed: 0, pdf: 0, disc: 0, review: 0 };
+    state.runSeq = 0;
+    state.counters = { processed: 0, success: 0, disc: 0, review: 0 };
     renderAll();
   }
 
@@ -890,85 +907,77 @@
     current_issue_date: "Current Issue Date",
     current_expiration_date: "Current Expiration Date",
     compact_status: "Compact Status",
-    ncsbn_id: "NCSBN ID",
-    disciplinary_actions: "Disciplinary Actions",
-    multistate_privilege: "Multistate Privilege",
-    issuing_state: "Issuing State",
-    governing_agency: "Governing Agency"
+    ncsbn_id: "NCSBN ID"
   };
 
-  const INPUT_FIELD_ORDER = [
-    "first_name", "last_name", "full_name", "name_on_license",
-    "license_number", "license_type", "license_status",
-    "original_issue_date", "current_issue_date",
-    "current_expiration_date", "compact_status"
-  ];
+  // Order used for the "Official source details" table (lookup / review panels).
   const SOURCE_FIELD_ORDER = [
     "name_on_license", "full_name", "first_name", "middle_name", "last_name",
     "license_number", "license_type", "license_status",
     "original_issue_date", "current_issue_date",
     "current_expiration_date", "compact_status", "ncsbn_id"
   ];
-
   function fieldLabel(field) {
     return FIELD_LABELS[field] || String(field || "").replace(/_/g, " ");
   }
   function tag(cls, text) { return `<span class="tag ${cls}">${esc(text)}</span>`; }
-  function jsonValue(value) {
-    if (value === null || value === undefined || value === "") return "";
-    return String(value);
+  function hasText(value) {
+    return !(value === null || value === undefined || String(value).trim() === "");
   }
-  function suppliedText(value) {
-    const text = jsonValue(value);
-    return text === "" ? '<span class="res-np">Not supplied</span>' : esc(text);
-  }
-  function sourceText(value) {
-    const text = jsonValue(value);
-    return text === "" ? '<span class="res-np">Not on source</span>' : esc(text);
+  // Render a value, or an em dash placeholder when the backend supplied none.
+  function textOr(value) {
+    return hasText(value) ? esc(String(value)) : '<span class="res-np">—</span>';
   }
 
   function displayName(input, source) {
+    source = source || {};
     const fromInput = input.full_name || [input.first_name, input.last_name].filter(Boolean).join(" ");
     return fromInput || source.full_name || source.name_on_license || "";
   }
 
+  // "01 Dec 09:14" — matches the design's run-header "Started" format.
+  function formatStarted(value) {
+    if (!value) return "—";
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return "—";
+    const day = String(d.getDate()).padStart(2, "0");
+    const mon = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.getMonth()];
+    return `${day} ${mon} ${d.toTimeString().slice(0, 5)}`;
+  }
+
+  // The Verification Outcome column reflects the authoritative, final
+  // `verification_outcome` code from the backend — never the intermediate
+  // acquisition status. The six codes map one-to-one onto the design badges.
+  const OUTCOME_META = {
+    VERIFIED: { label: "Verified", cls: "ok" },
+    RECORD_FOUND: { label: "Record Found", cls: "ok" },
+    DISCREPANCY_FOUND: { label: "Discrepancy Found", cls: "err" },
+    NEEDS_HUMAN_REVIEW: { label: "Needs Human Review", cls: "warn" },
+    NO_MATCHING_RECORD: { label: "Not Found", cls: "neutral" },
+    INPUT_ERROR: { label: "Input Error", cls: "err" }
+  };
   function outcomeMeta(result) {
-    const status = result.status || "";
-    switch (status) {
-      case "PDF_DOWNLOADED":
-        if (result.verification_status === "BUSINESS_VERDICT_PENDING") {
-          return { label: "PDF retrieved — verdict pending", cls: "info" };
-        }
-        if (result.verification_status === "REVIEW_REQUIRED" || result.review_required) {
-          return { label: "PDF retrieved — needs review", cls: "warn" };
-        }
-        return { label: "PDF retrieved", cls: "info" };
-      case "INPUT_VALIDATION_ERROR":
-        return { label: "Error in source data", cls: "err" };
-      case "NO_MATCH":
-        return { label: "No matching record", cls: "neutral" };
-      case "AMBIGUOUS_RESULT":
-        return { label: "Multiple matches — needs review", cls: "warn" };
-      case "UNSUPPORTED_WEBSITE":
-        return { label: "Unsupported website", cls: "neutral" };
-      case "MISSING_ENGINE_CONFIGURATION":
-        return { label: "Engine configuration missing", cls: "warn" };
-      case "TECHNICAL_FAILURE":
-        return { label: "Technical failure — needs review", cls: "warn" };
-      case "REVIEW_REQUIRED":
-        return { label: "Needs review", cls: "warn" };
-      case "CONFIGURATION_ERROR":
-        return { label: "Configuration error", cls: "err" };
-      default:
-        return {
-          label: status ? status.replace(/_/g, " ").toLowerCase() : "Unknown outcome",
-          cls: "neutral"
-        };
-    }
+    return OUTCOME_META[result.verification_outcome] || { label: "Needs Human Review", cls: "warn" };
   }
   function outcomeTag(result) {
     const meta = outcomeMeta(result);
     return tag(meta.cls, meta.label);
+  }
+
+  // License Status badge classes, per the design: Active=ok, Suspended=warn,
+  // Expired=neutral, anything else (incl. Unknown / empty)=neutral.
+  function statusTagClass(status) {
+    const s = String(status || "").trim().toLowerCase();
+    if (!s) return "neutral";
+    if (s.includes("active")) return "ok";
+    if (s.includes("suspend")) return "warn";
+    if (s.includes("expire")) return "neutral";
+    return "neutral";
+  }
+  function statusCell(input, source) {
+    const status = (source && source.license_status) || input.license_status || "";
+    if (!String(status).trim()) return '<span class="res-np">—</span>';
+    return tag(statusTagClass(status), status);
   }
 
   function runStatusMeta(status) {
@@ -987,8 +996,8 @@
     switch (outcome) {
       case "MATCH": return { cls: "res-match", icon: ICON.check, label: "Match" };
       case "MISMATCH": return { cls: "res-mis", icon: ICON.cross, label: "Mismatch" };
-      case "MISSING_SOURCE": return { cls: "res-np", icon: "", label: "Not on source" };
-      case "NOT_SUPPLIED": return { cls: "res-np", icon: "", label: "Not supplied" };
+      case "MISSING_SOURCE": return { cls: "res-np", icon: "", label: "Not on Source" };
+      case "NOT_SUPPLIED": return { cls: "res-np", icon: "", label: "Not Provided" };
       case "UNCERTAIN": return { cls: "res-unc", icon: ICON.warn, label: "Uncertain" };
       default: return { cls: "res-np", icon: "", label: String(outcome || "Unknown") };
     }
@@ -1010,13 +1019,26 @@
     return `<span class="src" title="Workbook-supplied host; not proof of visit">${ICON.globe}<span class="mono">${esc(hosts[0])}</span></span>`;
   }
 
-  function runDiscrepancyCount(run) {
-    let count = 0;
+  function pad3(n) { return String(n == null ? 0 : n).padStart(3, "0"); }
+
+  // Per-run tally mirroring the backend summary buckets exactly: successful =
+  // VERIFIED + RECORD_FOUND, discrepancies = DISCREPANCY_FOUND, and needs human
+  // review = the authoritative `review_required` flag (which overlaps
+  // discrepancies by design — see recomputeCounters).
+  function runOutcomeCounts(run) {
+    const counts = { success: 0, disc: 0, review: 0, notFound: 0, inputError: 0 };
     run.results.forEach((result) => {
-      const comparisons = (result.post_processing && result.post_processing.comparisons) || [];
-      if (comparisons.some((item) => item.outcome === "MISMATCH")) count += 1;
+      switch (result.verification_outcome) {
+        case "VERIFIED":
+        case "RECORD_FOUND": counts.success += 1; break;
+        case "DISCREPANCY_FOUND": counts.disc += 1; break;
+        case "NO_MATCHING_RECORD": counts.notFound += 1; break;
+        case "INPUT_ERROR": counts.inputError += 1; break;
+        default: break;
+      }
+      if (result.review_required === true) counts.review += 1;
     });
-    return count;
+    return counts;
   }
 
   function runMeta(run) {
@@ -1025,9 +1047,10 @@
       : runStatusMeta(run.status);
     const parts = [tag(statusMeta.cls, statusMeta.label)];
     if (run.recordCount) parts.push(`<span class="mini">${run.processedCount} / ${run.recordCount} records</span>`);
-    const disc = runDiscrepancyCount(run);
-    if (disc) parts.push(tag("err", `${disc} discrepanc${disc === 1 ? "y" : "ies"}`));
-    if (run.reviewRequiredCount) parts.push(tag("warn", `${run.reviewRequiredCount} needs review`));
+    const c = runOutcomeCounts(run);
+    if (c.success) parts.push(tag("ok", `${c.success} successful`));
+    if (c.disc) parts.push(tag("err", `${c.disc} discrepanc${c.disc === 1 ? "y" : "ies"}`));
+    if (c.review) parts.push(tag("warn", `${c.review} needs human review`));
     return parts.join("");
   }
 
@@ -1037,11 +1060,11 @@
       <div class="run">
         <button type="button" class="run-head" data-run="${esc(run.runId)}" aria-expanded="${expanded ? "true" : "false"}">
           ${ICON.chev}
-          <span class="run-id" title="${esc(run.runId)}">${esc(shortId(run.runId))}</span>
+          <span class="run-id" title="${esc(run.runId)}">#${esc(pad3(run.seq))}</span>
           <span class="run-info">
             <span><span class="k">Excel</span> ${esc(run.file.name)}</span>
             ${sourceCell(run)}
-            <span><span class="k">Started</span> ${esc(run.startedAt ? formatDateTime(run.startedAt) : formatDateTime(run.createdAt))}</span>
+            <span><span class="k">Started</span> ${esc(formatStarted(run.startedAt || run.createdAt))}</span>
           </span>
           <span class="run-meta">${runMeta(run)}</span>
         </button>
@@ -1069,18 +1092,14 @@
     }
 
     const rows = results.map((result) => resultRow(run, result)).join("");
-    const statusLine = Object.keys(run.statusCounts || {}).sort().map((key) => {
-      return `<span class="mini">${esc(key.replace(/_/g, " ").toLowerCase())}: ${run.statusCounts[key]}</span>`;
-    }).join(" · ");
 
     return `${head}
       <div class="tbl scroll">
         <table>
-          <thead><tr><th>Row</th><th>Nurse / Input</th><th>License Number</th><th>License Type</th><th>Source Status</th><th>Verification Outcome</th><th></th></tr></thead>
+          <thead><tr><th>Nurse Name</th><th>License Number</th><th>License Type</th><th>License Status</th><th>Verification Outcome</th><th></th></tr></thead>
           <tbody>${rows}</tbody>
         </table>
-      </div>
-      ${statusLine ? `<div class="file-meta2" style="margin-top:10px">${statusLine}</div>` : ""}`;
+      </div>`;
   }
 
   function resultRow(run, result) {
@@ -1093,50 +1112,82 @@
     const name = displayName(input, source);
     const license = input.license_number || source.license_number || "";
     const type = input.license_type || source.license_type || "";
-    const status = source.license_status || "";
 
     return `
       <tr>
-        <td class="num">Row ${esc(rowNumber)}</td>
         <td class="name">${name ? esc(name) : '<span class="res-np">—</span>'}</td>
         <td class="num">${license ? esc(license) : '<span class="res-np">—</span>'}</td>
         <td>${type ? esc(type) : '<span class="res-np">—</span>'}</td>
-        <td>${status ? esc(status) : '<span class="res-np">—</span>'}</td>
+        <td>${statusCell(input, source)}</td>
         <td>${outcomeTag(result)}</td>
         <td><button type="button" class="linkbtn" data-detail-key="${esc(key)}" data-detail-target="${esc(detailId)}" aria-expanded="${open ? "true" : "false"}">${open ? "Hide Details" : "View Details"}</button></td>
       </tr>
-      <tr id="${esc(detailId)}" ${open ? "" : "hidden"}><td colspan="7" class="detail-cell">${detailPanel(result)}</td></tr>`;
+      <tr id="${esc(detailId)}" ${open ? "" : "hidden"}><td colspan="6" class="detail-cell">${detailPanel(result)}</td></tr>`;
   }
 
-  function comparisonRows(comparisons) {
-    return comparisons.map((item) => {
+  // ---- Detail-panel building blocks (design: idrow, cmpsum, comparison
+  //      table, comments, source evidence) -------------------------------
+
+  function idRowHtml(result, input, source) {
+    const name = displayName(input, source || {});
+    const meta = [`<span>Row ${esc(result.source_row_number)}</span>`];
+    const lic = input.license_number || (source && source.license_number) || "";
+    if (lic) meta.push(`<span>License ${esc(lic)}</span>`);
+    const type = input.license_type || (source && source.license_type) || "";
+    if (type) meta.push(`<span>${esc(type)}</span>`);
+    return `
+      <div class="idrow">
+        <div>
+          <div class="nm">${name ? esc(name) : "Record " + esc(result.source_row_number)}</div>
+          <div class="meta">${meta.join("")}</div>
+        </div>
+        ${outcomeTag(result)}
+      </div>`;
+  }
+
+  // Comparison counters come from the backend's authoritative
+  // comparison_summary, not from re-counting the comparison rows.
+  function cmpSummaryHtml(summary) {
+    if (!summary) return "";
+    const parts = [];
+    if (summary.matched) parts.push(`<span class="c ok">${ICON.check}${summary.matched} Matched</span>`);
+    if (summary.mismatched) parts.push(`<span class="c mis">${ICON.cross}${summary.mismatched} Mismatch</span>`);
+    if (summary.not_supplied) parts.push(`<span class="c np">${summary.not_supplied} Not Provided</span>`);
+    if (summary.missing_source) parts.push(`<span class="c np">${summary.missing_source} Not on Source</span>`);
+    if (summary.uncertain) parts.push(`<span class="c np">${summary.uncertain} Uncertain</span>`);
+    return parts.length ? `<div class="cmpsum">${parts.join("")}</div>` : "";
+  }
+
+  function comparisonTableHtml(comparisons) {
+    const rows = comparisons.map((item) => {
       const meta = comparisonMeta(item.outcome);
       const mismatch = item.outcome === "MISMATCH";
       return `<tr class="${mismatch ? "mismatch" : ""}">
         <td>${esc(fieldLabel(item.field))}</td>
-        <td>${suppliedText(item.supplied)}</td>
-        <td>${sourceText(item.source)}</td>
+        <td>${textOr(item.supplied)}</td>
+        <td>${textOr(item.source)}</td>
         <td class="res ${meta.cls}"><span class="cell-ic">${meta.icon}${esc(meta.label)}</span></td>
       </tr>`;
     }).join("");
+    return `
+      <div class="sechead">Field-by-field comparison</div>
+      <div class="tbl scroll cmp">
+        <table>
+          <thead><tr><th>Field</th><th>Claimed Information</th><th>Official Source</th><th>Result</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>`;
   }
 
-  function comparisonSummary(comparisons) {
-    const counts = { MATCH: 0, MISMATCH: 0, MISSING_SOURCE: 0, NOT_SUPPLIED: 0, UNCERTAIN: 0 };
-    comparisons.forEach((item) => { if (counts[item.outcome] != null) counts[item.outcome] += 1; });
-    const parts = [];
-    if (counts.MATCH) parts.push(`<span class="c ok">${ICON.check}${counts.MATCH} Matched</span>`);
-    if (counts.MISMATCH) parts.push(`<span class="c mis">${ICON.cross}${counts.MISMATCH} Mismatch</span>`);
-    if (counts.NOT_SUPPLIED) parts.push(`<span class="c np">${counts.NOT_SUPPLIED} Not supplied</span>`);
-    if (counts.MISSING_SOURCE) parts.push(`<span class="c np">${counts.MISSING_SOURCE} Not on source</span>`);
-    if (counts.UNCERTAIN) parts.push(`<span class="c np">${counts.UNCERTAIN} Uncertain</span>`);
-    return parts.length ? `<div class="cmpsum">${parts.join("")}</div>` : "";
-  }
-
-  function sourceFactsTable(source) {
-    const rows = SOURCE_FIELD_ORDER.map((field) => {
-      return `<tr><td>${esc(fieldLabel(field))}</td><td>${sourceText(source[field])}</td></tr>`;
-    }).join("");
+  // Official source details (lookup-only / record-found): only populated
+  // fields, so the panel is not padded with empty placeholder rows.
+  function sourceDetailsHtml(source) {
+    if (!source) return "";
+    const rows = SOURCE_FIELD_ORDER
+      .filter((field) => hasText(source[field]))
+      .map((field) => `<tr><td>${esc(fieldLabel(field))}</td><td>${esc(String(source[field]))}</td></tr>`)
+      .join("");
+    if (!rows) return "";
     return `
       <div class="sechead">Official source details</div>
       <div class="tbl scroll">
@@ -1144,125 +1195,116 @@
       </div>`;
   }
 
-  function inputTable(input) {
-    const rows = INPUT_FIELD_ORDER.map((field) => {
-      return `<tr><td>${esc(fieldLabel(field))}</td><td>${suppliedText(input[field])}</td></tr>`;
-    }).join("");
-    return `
-      <div class="sechead">Submitted workbook record</div>
-      <div class="tbl scroll">
-        <table><thead><tr><th>Field</th><th>Submitted Value</th></tr></thead><tbody>${rows}</tbody></table>
-      </div>`;
-  }
-
-  function commentBlock(result, comparisons) {
+  // Comments & discrepancies — driven purely by the backend's findings, so
+  // routine "not supplied"/PDF noise never reaches the panel.
+  function commentsHtml(result) {
     const entries = [];
-    const add = (text) => {
-      const value = String(text || "").trim();
-      if (value && !entries.includes(value)) entries.push(value);
-    };
-
-    comparisons.forEach((item) => {
-      if (item.note) add(`${fieldLabel(item.field)}: ${item.note}`);
+    (result.findings || []).forEach((finding) => {
+      const msg = String(finding.message || "").trim();
+      if (msg && !entries.includes(msg)) entries.push(msg);
     });
-    comparisons.filter((item) => item.outcome === "MISMATCH").forEach((item) => {
-      add(`${fieldLabel(item.field)} mismatch — submitted ${jsonValue(item.supplied) || "(not supplied)"}, source ${jsonValue(item.source) || "(not on source)"}.`);
-    });
-    (result.validation_errors || []).forEach((issue) => {
-      add(`${fieldLabel(issue.field)}: ${issue.message || issue.code}`);
-    });
-    if (result.review_reason) add(result.review_reason);
-    if (result.message) add(result.message);
-
     if (!entries.length) return "";
-    const warn = comparisons.some((item) => item.outcome === "MISMATCH" || item.outcome === "UNCERTAIN") ||
-      (result.validation_errors && result.validation_errors.length) ||
-      result.review_required ||
-      (result.post_processing && result.post_processing.status && result.post_processing.status !== "COMPLETED");
+    const outcome = result.verification_outcome;
+    const warn = outcome === "DISCREPANCY_FOUND" ||
+      outcome === "NEEDS_HUMAN_REVIEW" ||
+      outcome === "INPUT_ERROR";
+    const label = outcome === "DISCREPANCY_FOUND" ? "Comments &amp; discrepancies" : "Comments";
     return `<div class="comments ${warn ? "warn" : "ok"}">
-      <span class="lab">Comments &amp; discrepancies</span>
+      <span class="lab">${label}</span>
       ${entries.map((entry) => esc(entry)).join(" ")}
     </div>`;
   }
 
-  function websiteBlock(result) {
-    const raw = result.website_url || "";
-    const safe = safeHttpUrl(raw);
-    let value;
-    if (!raw) {
-      value = '<span class="res-np">Not supplied</span>';
-    } else if (safe) {
-      value = `<a href="${esc(safe)}" target="_blank" rel="noopener noreferrer">${esc(raw)}</a>`;
-    } else {
-      value = esc(raw);
+  // Search criteria actually used for the lookup (field names + the values
+  // supplied for them), shown for the not-found state.
+  function searchCriteriaHtml(result, input) {
+    const items = (result.search_criteria || [])
+      .map((field) => ({ k: fieldLabel(field), v: input[field] }))
+      .filter((item) => hasText(item.v));
+    if (!items.length) return "";
+    const cells = items
+      .map((item) => `<div class="i"><span class="k">${esc(item.k)}</span><span class="v">${esc(String(item.v))}</span></div>`)
+      .join("");
+    return `<div class="sechead">Search criteria used</div><div class="kv">${cells}</div>`;
+  }
+
+  // Source evidence card (verified configuration + observed execution).
+  // No screenshot is surfaced; the captured-screenshot control is omitted.
+  function evidenceHtml(result) {
+    const ev = result.source_evidence;
+    if (!ev) return "";
+    const items = [];
+    if (hasText(ev.authority)) {
+      items.push(`<div class="evid-i"><span class="k">Official source</span><span class="v">${esc(ev.authority)}</span></div>`);
     }
-    return `
-      <div class="kv">
-        <div class="i"><span class="k">Submitted website URL (workbook value — not proof of visit)</span><span class="v">${value}</span></div>
-        <div class="i"><span class="k">Website ID</span><span class="v">${result.website_id ? esc(result.website_id) : '<span class="res-np">—</span>'}</span></div>
-        <div class="i"><span class="k">Engine</span><span class="v">${result.engine ? esc(result.engine) : '<span class="res-np">—</span>'}</span></div>
-      </div>`;
+    if (hasText(ev.official_url)) {
+      items.push(`<div class="evid-i"><span class="k">Official Licensing Website</span><span class="v">${esc(ev.official_url)}</span></div>`);
+    }
+    const ts = ev.completed_at || ev.retrieved_at;
+    if (hasText(ts)) {
+      items.push(`<div class="evid-i"><span class="k">Verification Timestamp</span><span class="v">${esc(formatDateTime(ts))}</span></div>`);
+    }
+    if (!items.length) return "";
+    const officialSafe = safeHttpUrl(ev.official_url || "");
+    const act = officialSafe
+      ? `<div class="evid-act"><a class="btn ghost" href="${esc(officialSafe)}" target="_blank" rel="noopener noreferrer">${ICON.extlink}Open Official Website</a></div>`
+      : "";
+    return `<div class="evid"><div class="evid-h">Source evidence</div><div class="evid-g">${items.join("")}</div>${act}</div>`;
   }
 
-  function pdfBlock(result) {
-    if (!result.pdf_available) return "";
-    return `<div class="kv">
-      <div class="i"><span class="k">PDF artifact</span><span class="v">${result.pdf_filename ? esc(result.pdf_filename) : "Retrieved"} — download is not available in this POC.</span></div>
-    </div>`;
-  }
-
+  // Branch strictly on the authoritative verification_outcome.
   function detailPanel(result) {
     const input = result.input_record || {};
     const source = (result.post_processing && result.post_processing.source_fields) || null;
     const comparisons = (result.post_processing && result.post_processing.comparisons) || [];
-    const name = displayName(input, source || {});
+    const outcome = result.verification_outcome;
 
-    let html = `
-      <div class="detail">
-        <div class="idrow">
-          <div>
-            <div class="nm">${name ? esc(name) : "Record " + esc(result.source_row_number)}</div>
-            <div class="meta">
-              <span>Row ${esc(result.source_row_number)}</span>
-              ${input.license_number ? `<span>License ${esc(input.license_number)}</span>` : ""}
-              ${input.license_type ? `<span>${esc(input.license_type)}</span>` : ""}
-            </div>
-          </div>
-          ${outcomeTag(result)}
-        </div>`;
+    let html = `<div class="detail">` + idRowHtml(result, input, source);
 
-    html += websiteBlock(result);
-
-    if (result.validation_errors && result.validation_errors.length) {
-      html += `<div class="callout err"><span class="ic">${ICON.warn}</span><div><span class="lab">Input validation errors</span>${result.validation_errors.map((issue) => {
-        return `<div>${esc(fieldLabel(issue.field))}: ${esc(issue.message || issue.code)}</div>`;
-      }).join("")}</div></div>`;
+    if (outcome === "INPUT_ERROR") {
+      const errs = result.validation_errors || [];
+      const body = errs.length
+        ? errs.map((issue) => `<div>${esc(fieldLabel(issue.field))}: ${esc(issue.message || issue.code)}</div>`).join("")
+        : esc(result.message || "The submitted record could not be validated.");
+      html += `<div class="callout err"><span class="ic">${ICON.warn}</span><div><span class="lab">Input error</span>${body}</div></div>`;
+      return html + `</div>`;
     }
 
-    if (result.review_reason) {
-      html += `<div class="callout warn"><span class="ic">${ICON.warn}</span><div><span class="lab">Review reason</span>${esc(result.review_reason)}</div></div>`;
+    if (outcome === "NO_MATCHING_RECORD") {
+      html += `<div class="callout muted"><span class="ic">${ICON.warn}</span><div><span class="lab">No matching record</span>${esc(result.message || "No record matched the supplied search criteria on the official source.")}</div></div>`;
+      html += searchCriteriaHtml(result, input);
+      html += commentsHtml(result);
+      html += evidenceHtml(result);
+      return html + `</div>`;
     }
 
-    if (comparisons.length) {
-      html += comparisonSummary(comparisons);
-      html += `<div class="sechead">Field-by-field comparison</div>
-        <div class="tbl scroll cmp">
-          <table>
-            <thead><tr><th>Field</th><th>Claimed Information</th><th>Official Source</th><th>Result</th></tr></thead>
-            <tbody>${comparisonRows(comparisons)}</tbody>
-          </table>
-        </div>`;
-    } else {
-      const ppStatus = result.post_processing && result.post_processing.status;
-      html += `<p class="hint" style="margin-top:12px">${ppStatus ? `Post-processing status: ${esc(ppStatus.replace(/_/g, " ").toLowerCase())}.` : "No field comparison was performed for this outcome."}</p>`;
+    if (outcome === "NEEDS_HUMAN_REVIEW") {
+      const reason = result.review_reason || result.message || "This record needs human review before a verification result can be issued.";
+      html += `<div class="callout warn"><span class="ic">${ICON.warn}</span><div><span class="lab">Needs Human Review</span>${esc(reason)}</div></div>`;
+      if (comparisons.length) {
+        html += cmpSummaryHtml(result.comparison_summary);
+        html += comparisonTableHtml(comparisons);
+      }
+      html += commentsHtml(result);
+      html += evidenceHtml(result);
+      return html + `</div>`;
     }
 
-    if (source) html += sourceFactsTable(source);
-    html += inputTable(input);
-    html += commentBlock(result, comparisons);
-    html += pdfBlock(result);
-    html += `</div>`;
-    return html;
+    if (outcome === "RECORD_FOUND") {
+      html += `<p class="hint">Record located on the official source. No additional information was supplied to compare, so only the official source details are shown.</p>`;
+      html += sourceDetailsHtml(source);
+      html += commentsHtml(result);
+      html += evidenceHtml(result);
+      return html + `</div>`;
+    }
+
+    // VERIFIED or DISCREPANCY_FOUND: a field-by-field comparison was run.
+    html += cmpSummaryHtml(result.comparison_summary);
+    if (comparisons.length) html += comparisonTableHtml(comparisons);
+    else html += sourceDetailsHtml(source);
+    html += commentsHtml(result);
+    html += evidenceHtml(result);
+    return html + `</div>`;
   }
 
   function renderResults() {
@@ -1270,7 +1312,7 @@
     const c = state.counters;
 
     setStatVal("#sumProcessed", c.processed);
-    setStatVal("#sumPdf", c.pdf, "ok");
+    setStatVal("#sumSuccess", c.success, "ok");
     setStatVal("#sumDisc", c.disc, "err");
     setStatVal("#sumReview", c.review, "warn");
 
