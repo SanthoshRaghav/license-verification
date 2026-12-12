@@ -19,6 +19,13 @@ class ParsedExcelRow:
     last_name: str
     license_number: str
     license_type: str
+    full_name: str = ""
+    name_on_license: str = ""
+    license_status: str = ""
+    original_issue_date: str = ""
+    current_issue_date: str = ""
+    current_expiration_date: str = ""
+    compact_status: str = ""
 
 
 @dataclass(frozen=True)

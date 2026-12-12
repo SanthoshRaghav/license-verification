@@ -7,6 +7,7 @@ provider code.
 
 from __future__ import annotations
 
+from datetime import date, datetime
 from pathlib import Path
 from zipfile import BadZipFile
 
@@ -24,6 +25,16 @@ _HEADER_FIELDS = {
     "license number": "license_number",
     "license type": "license_type",
 }
+_OPTIONAL_HEADER_FIELDS = {
+    "full name": "full_name",
+    "name on license": "name_on_license",
+    "license status": "license_status",
+    "original issue date": "original_issue_date",
+    "current issue date": "current_issue_date",
+    "current expiration date": "current_expiration_date",
+    "compact status": "compact_status",
+}
+_ALL_HEADER_FIELDS = {**_HEADER_FIELDS, **_OPTIONAL_HEADER_FIELDS}
 _REQUIRED_HEADERS = tuple(_HEADER_FIELDS)
 
 
@@ -49,6 +60,19 @@ def _normalize_text(value: object) -> str:
     return " ".join(text.split())
 
 
+def _normalize_cell(value: object) -> str:
+    """Normalize a cell while keeping Excel dates as ISO date strings.
+
+    Numeric license cells cannot recover leading zeros already discarded by
+    Excel; text cells and identifiers preserve leading zeros.
+    """
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    return _normalize_text(value)
+
+
 def _normalize_header(value: object) -> str:
     return _normalize_text(value).lower()
 
@@ -60,7 +84,8 @@ def parse_license_workbook(
 ) -> ParsedExcelWorkbook:
     """Parse the approved workbook schema into normalized rows.
 
-    The header row is row 1. Unknown columns are ignored. Missing or duplicate
+    The header row is row 1. The optional ``Full Name`` column is recognized
+    for future websites; unknown columns are ignored. Missing or duplicate
     required columns raise ``ExcelParseError``. All rows in the used worksheet
     range are preserved, including blank rows, so downstream validation can
     account for every source row.
@@ -113,10 +138,14 @@ def parse_license_workbook(
         rows: list[ParsedExcelRow] = []
         for row_number in range(2, worksheet.max_row + 1):
             values: dict[str, str] = {}
-            for header, field in _HEADER_FIELDS.items():
-                index = header_indexes[header]
-                values[field] = _normalize_text(
-                    worksheet.cell(row=row_number, column=index + 1).value
+            for header, field in _ALL_HEADER_FIELDS.items():
+                index = header_indexes.get(header)
+                values[field] = (
+                    _normalize_cell(
+                        worksheet.cell(row=row_number, column=index + 1).value
+                    )
+                    if index is not None
+                    else ""
                 )
 
             rows.append(ParsedExcelRow(row_number=row_number, **values))

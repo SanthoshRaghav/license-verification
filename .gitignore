@@ -28,6 +28,7 @@ env/
 /screenshots/
 /captures/
 /reports/
+/backend/orchestration/downloads/
 *.screenshot.png
 verification-*.json
 
