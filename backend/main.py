@@ -1,18 +1,13 @@
 """FastAPI application for the License Verification POC.
 
-Phase 3 scope:
-
-* preserve ``GET /api/health`` and static serving of ``frontend/``;
-* expose a default-disabled developer Connection Test API at
-  ``POST /api/providers/test-connection`` when explicitly enabled;
-* keep FastAPI development documentation available.
-
-The old ``POST /api/providers/probe`` route is removed. There is still no
-license lookup, license-site adapter, Excel processing or frontend API wiring.
+Preserves the existing health, optional Browserless diagnostic and static
+frontend serving, and adds the orchestration REST/SSE routes under
+``/api/orchestration``.
 """
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Callable
 
@@ -26,6 +21,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request
 
 from .config import Settings, load_config
+from .orchestration.api import router as orchestration_router
+from .orchestration.runs import RunManager
 from .providers.contract import (
     BrowserProvider,
     CleanupOutcome,
@@ -81,14 +78,26 @@ def create_app(
     if provider_factory is None:
         provider_factory = lambda: create_provider(config.browser_provider)
 
+    run_manager = RunManager()
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        try:
+            yield
+        finally:
+            await run_manager.shutdown()
+
     app = FastAPI(
         title="License Verification",
         description=(
-            "Phase 3 backend foundation: health, static frontend and a "
-            "default-disabled developer Connection Test API."
+            "License verification backend with health, static frontend, "
+            "orchestration REST/SSE and a default-disabled developer "
+            "Connection Test API."
         ),
-        version="0.3.0",
+        version="0.4.0",
+        lifespan=lifespan,
     )
+    app.state.run_manager = run_manager
 
     # The root StaticFiles mount returns 405 for an unmatched POST path. The
     # removed old route and the disabled Connection Test route must be 404.
@@ -171,6 +180,8 @@ def create_app(
                 status_code=_status_for(result),
                 content=_serialize(result),
             )
+
+    app.include_router(orchestration_router)
 
     # Mounted after the API routes, so "/" cannot shadow /api/*.
     app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="frontend")
