@@ -619,6 +619,8 @@ class Orchestrator:
             source_row_number=record.source_row_number,
             website_id=website_id,
             engine=engine,
+            website_url=record.website_url,
+            input_record=_input_record(record),
             pdf_path=pdf_path,
             details=details or {},
             review_required=review_required,
@@ -628,3 +630,24 @@ class Orchestrator:
             review_reason=review_reason,
             validation_errors=validation_errors,
         )
+
+
+def _input_record(record: VerificationRecord) -> dict[str, str]:
+    """Return the workbook-supplied values for the public result.
+
+    Empty strings are preserved so the UI can distinguish "not supplied" from a
+    value. These are input echoes only, never source evidence.
+    """
+    return {
+        "first_name": record.first_name,
+        "last_name": record.last_name,
+        "full_name": record.full_name,
+        "name_on_license": record.name_on_license,
+        "license_number": record.license_number,
+        "license_type": record.license_type,
+        "license_status": record.license_status,
+        "original_issue_date": record.original_issue_date,
+        "current_issue_date": record.current_issue_date,
+        "current_expiration_date": record.current_expiration_date,
+        "compact_status": record.compact_status,
+    }

@@ -292,6 +292,8 @@ class VerificationOutcome:
     source_row_number: int
     website_id: str | None = None
     engine: str | None = None
+    website_url: str = ""
+    input_record: dict[str, str] = field(default_factory=dict)
     pdf_path: Path | None = None
     details: dict[str, str] = field(default_factory=dict)
     review_required: bool = False
@@ -302,13 +304,20 @@ class VerificationOutcome:
     validation_errors: tuple[ValidationIssue, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
-        """Return a JSON-serializable representation for later API/SSE use."""
+        """Return a JSON-serializable representation for later API/SSE use.
+
+        ``website_url`` and ``input_record`` echo what the workbook supplied.
+        They are not evidence that the website was visited and do not require a
+        browser session, so invalid and unsupported rows expose them too.
+        """
         return {
             "status": self.status.value,
             "message": self.message,
             "source_row_number": self.source_row_number,
             "website_id": self.website_id,
             "engine": self.engine,
+            "website_url": self.website_url,
+            "input_record": dict(self.input_record),
             "pdf_path": str(self.pdf_path) if self.pdf_path is not None else None,
             "details": dict(self.details),
             "review_required": self.review_required,

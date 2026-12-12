@@ -1,13 +1,15 @@
 # Mixed-Engine Orchestration POC — Architecture Reference
 
-> **Status: Phase 3 REST/SSE backend vertical slice implemented and validated.**
-> The orchestration package accepts an Excel workbook through FastAPI, manages
-> an in-memory sequential run, streams run-scoped activity and structured
-> verification results over SSE, and exposes snapshot and terminal summaries.
-> Website validation, Pydoll/Texas execution, PDF cleanup, post-processing and
-> field-driven results remain intact. The run store is local-memory only and
-> the business verification verdict remains pending owner-approved rules; this
-> is an experimental POC, not a production implementation.
+> **Status: Phase 4 frontend integration vertical slice implemented.**
+> The existing static frontend is connected to the orchestration REST/SSE API:
+> it uploads a real workbook, starts a run, renders live activity, verification
+> results, field comparisons and local session history. The orchestration
+> package still accepts an Excel workbook through FastAPI, manages an in-memory
+> sequential run, and streams run-scoped events. Website validation,
+> Pydoll/Texas execution, PDF cleanup, post-processing and field-driven results
+> remain intact. The run store is local-memory only and the business
+> verification verdict remains pending owner-approved rules; this is an
+> experimental POC, not a production implementation.
 
 ## 1. Goal and scope
 
@@ -55,7 +57,7 @@ complete end-to-end license verification should not be assumed validated.
 | Texas website automation | `backend/sites/texas_board/validator.py` and `adapter.py`                               | Existing validator reused; orchestrator workflow now handles both license-number and name searches                |
 | Engine override          | No existing setting                                                                     | Implemented `FORCE_ENGINE` in `backend/orchestration/.env`, read by `orchestrator.py`                             |
 | Post-processing          | No existing PDF parsing/comparison                                                      | Added common pipeline plus a Texas-specific report extractor; business verdict rules remain pending               |
-| REST/SSE API             | No orchestration API                                                                    | Added `/api/orchestration` routes and in-memory run/event state; no frontend or auth integration                |
+| REST/SSE API             | No orchestration API                                                                    | Added `/api/orchestration` routes and in-memory run/event state; static frontend consumes them same-origin        |
 | Orchestration package    | **Did not exist**                                                                       | Implemented at `backend/orchestration/`                                                                           |
 
 The earlier standalone Pydoll experiments were manually removed. Do not
@@ -203,7 +205,7 @@ flowchart TD
     E -. Activity events .-> S
     F5 -. Activity/result events .-> S
     T -. verification_result .-> S
-    S --> L[Future frontend Activity Logs and Results]
+    S --> L[Static frontend: Live Activity and Results]
     A -->|Snapshot / final summary| U
 ```
 
@@ -586,10 +588,18 @@ ultimate business verdict remain owner policy decisions.
 
 ### Result shape
 
-`VerificationOutcome.as_dict()` includes the row identifier, website, engine,
-browser outcome, PDF path, duration, post-processing status, extracted source
-fields, field comparisons, overall verification status, review reason and any
+`VerificationOutcome.as_dict()` includes the row identifier, website ID,
+submitted `website_url`, a workbook `input_record` echo, engine, browser
+outcome, PDF path, duration, post-processing status, extracted source fields,
+field comparisons, overall verification status, review reason and any
 field-specific `validation_errors`. Raw PDF text is never included.
+
+`website_url` and `input_record` are populated for every record-level outcome,
+including invalid, unsupported, no-match, ambiguous, technical-failure and
+PDF-downloaded rows. They do not require a browser session. They are input
+echoes only: the submitted URL is not evidence that a website was visited, and
+empty fields are preserved as empty strings rather than fabricated defaults.
+The public serializer still removes absolute `pdf_path` values.
 
 Input-validation records do not run an engine or post-processing:
 
@@ -599,6 +609,20 @@ Input-validation records do not run an engine or post-processing:
   "message": "Record has invalid source data.",
   "source_row_number": 2,
   "website_id": "txbn_boardsofnursing_org",
+  "website_url": "https://txbn.boardsofnursing.org/licenselookup",
+  "input_record": {
+    "first_name": "",
+    "last_name": "",
+    "full_name": "",
+    "name_on_license": "",
+    "license_number": "640336",
+    "license_type": "",
+    "license_status": "",
+    "original_issue_date": "",
+    "current_issue_date": "",
+    "current_expiration_date": "",
+    "compact_status": ""
+  },
   "validation_errors": [
     {
       "field": "license_type",
@@ -744,6 +768,47 @@ Snapshot shape includes `run_id`, `status`, `mode`, `record_count`,
 `processed_count`, `unprocessed_count`, `status_counts`,
 `review_required_count`, `results`, timestamps, `last_event_id` and
 `events_url`.
+
+### Frontend integration
+
+`backend/main.py` mounts `frontend/` at `/`, so the static frontend and the API
+share an origin. No CORS policy or separate frontend server was added.
+
+The frontend (`frontend/index.html`, `frontend/script.js`,
+`frontend/style.css`) uses the existing vanilla-JS structure and design:
+
+- a real hidden `.xlsx` input plus drag/drop; extension, non-empty and 10 MB
+  checks; real filename/size; removal and reselection;
+- On Start only, upload via `FormData` field `file`, create the local run from
+  the `201 READY` snapshot, open one `EventSource`, then call Start;
+- named SSE listeners for `activity_log`, `verification_result`,
+  `batch_completed`, `batch_stopped` and `batch_failed`; the stream closes on a
+  terminal event;
+- native `EventSource` reconnect (server supports `Last-Event-ID`) plus a
+  snapshot reconciliation path on error or terminal outcome; duplicate
+  sequences and duplicate result rows are rejected;
+- result rows and detail panels are rendered from the public `result` shape,
+  including `input_record`, `website_url`, validation errors, review reason,
+  source fields and all five comparison outcomes;
+- outcome labels never turn `PDF_DOWNLOADED` or `MATCH` into a license
+  approval; `BUSINESS_VERDICT_PENDING` is shown as pending;
+- local page-session history for completed, stopped and failed runs; Reset
+  clears the current input only and Clear Session clears local history only.
+  Neither cancels backend execution;
+- no screenshot modal, screenshot control or PDF link exists. `pdf_filename`
+  is shown as an artifact reference only.
+
+Counters are derived from received public results across the session:
+`Processed` is the count of unique record outcomes, `PDF Retrieved` counts
+`PDF_DOWNLOADED`, `Discrepancies` counts records with at least one `MISMATCH`,
+and `Needs Review` uses `review_required` / `verification_status`. Input
+validation errors remain visible as row-level outcomes and are not added to
+`Needs Review` unless the backend marks them for review. The counters overlap.
+
+Known frontend limitations: run history is not persisted across a page reload;
+there is no run-list or delete endpoint; PDF viewing/download is deferred; an
+`EventSource` cannot set a custom header, so the initial connection uses
+`?after=` and native reconnect uses `Last-Event-ID`.
 
 ### Local startup and curl validation
 
@@ -1084,9 +1149,15 @@ REST/SSE startup and curl commands are documented in Section 10.
   new upload/run.
 - Event history is unbounded per run within the process. There is no persistent
   history, database, queue or Redis.
-- There is no PDF-serving endpoint and no frontend/WebSocket integration.
-- Structured results include source fields and comparisons needed by the future
-  UI; activity logs avoid license-holder details and raw document text.
+- There is no PDF-serving endpoint and no screenshot capture. The integrated
+  frontend renders retrieval status only; PDF viewing/download remains
+  deferred. There is no WebSocket integration.
+- Frontend run history is page-session only. Reload recovery is deferred
+  because there is no run-list or delete endpoint; local storage is not used
+  for nurse records.
+- Structured results include source fields and comparisons rendered by the
+  integrated UI; activity logs avoid license-holder details and raw document
+  text.
 - Headful execution was validated on macOS. Headless and Linux
   cloud/virtual-display execution remain unvalidated.
 - Texas site selectors and the report layout were verified on 2026-12-12 and
@@ -1114,7 +1185,8 @@ REST/SSE startup and curl commands are documented in Section 10.
 
 Keep the following outside the initial scope:
 
-- frontend integration, WebSocket and production authentication;
+- WebSocket integration, production authentication and persistent frontend
+  run history;
 - persistent run history, database-triggered execution and queues;
 - multi-worker or parallel run execution;
 - OCR for scanned or image-only PDFs;
