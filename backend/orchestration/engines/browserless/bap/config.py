@@ -24,10 +24,18 @@ DEFAULT_ENV_FILE = ORCHESTRATION_DIR / ".env"
 
 API_TOKEN_ENV = "BROWSERLESS_API_TOKEN"
 ENDPOINT_ENV = "BROWSERLESS_ENDPOINT"
+BROWSER_TYPE_ENV = "BROWSERLESS_BAP_BROWSER_TYPE"
 OPERATION_TIMEOUT_ENV = "BROWSERLESS_OPERATION_TIMEOUT_MS"
 CONNECT_TIMEOUT_ENV = "BROWSERLESS_CONNECT_TIMEOUT_MS"
 SESSION_TIMEOUT_ENV = "BROWSERLESS_SESSION_TIMEOUT_SECONDS"
 SERVER_SESSION_TIMEOUT_ENV = "BROWSERLESS_SERVER_SESSION_TIMEOUT_MS"
+
+DEFAULT_BROWSER_TYPE = "chromium"
+BROWSER_ENDPOINT_PATHS = {
+    "chromium": "/chromium/bql",
+    "chrome": "/chrome/bql",
+    "stealth": "/stealth/bql",
+}
 
 # Approved initial limits. The server-side default stays within the Free
 # plan's maximum session duration and leaves cleanup margin.
@@ -77,6 +85,20 @@ class BrowserlessBAPConfig:
     sdk_options: BAPSDKOptions = field(default_factory=BAPSDKOptions)
     session_timeout_seconds: float = BAP_DEFAULT_SESSION_TIMEOUT_SECONDS
     server_session_timeout_ms: int = BAP_DEFAULT_SERVER_SESSION_TIMEOUT_MS
+    browser_type: str = DEFAULT_BROWSER_TYPE
+
+    def __post_init__(self) -> None:
+        if self.browser_type not in BROWSER_ENDPOINT_PATHS:
+            supported_types = ", ".join(BROWSER_ENDPOINT_PATHS)
+            raise BAPConfigurationError(
+                f"Invalid browser type {self.browser_type!r}. "
+                f"Supported browser types: {supported_types}."
+            )
+
+    @property
+    def browser_endpoint_path(self) -> str:
+        """Return the BrowserQL endpoint path for the configured browser type."""
+        return BROWSER_ENDPOINT_PATHS[self.browser_type]
 
     def connection_url(
         self,
@@ -130,6 +152,20 @@ def load_bap_config(env_file: Path | None = None) -> BrowserlessBAPConfig:
             "Browserless BAP configuration is incomplete: " + "; ".join(issues) + "."
         )
 
+    browser_type_present = (
+        BROWSER_TYPE_ENV in os.environ or BROWSER_TYPE_ENV in file_values
+    )
+    raw_browser_type = (
+        os.environ[BROWSER_TYPE_ENV]
+        if BROWSER_TYPE_ENV in os.environ
+        else file_values.get(BROWSER_TYPE_ENV)
+    )
+    browser_type = (
+        (raw_browser_type or "").strip()
+        if browser_type_present
+        else DEFAULT_BROWSER_TYPE
+    )
+
     def timeout_value(key: str, default: float, *, integer: bool = False) -> float:
         if key not in os.environ and key not in file_values:
             return default
@@ -181,6 +217,7 @@ def load_bap_config(env_file: Path | None = None) -> BrowserlessBAPConfig:
         ),
         session_timeout_seconds=session_timeout_seconds,
         server_session_timeout_ms=server_session_timeout_ms,
+        browser_type=browser_type,
     )
 
 
