@@ -10,6 +10,7 @@ never belongs in the constructed URL; it is passed to the SDK separately.
 
 from __future__ import annotations
 
+import math
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -23,10 +24,19 @@ DEFAULT_ENV_FILE = ORCHESTRATION_DIR / ".env"
 
 API_TOKEN_ENV = "BROWSERLESS_API_TOKEN"
 ENDPOINT_ENV = "BROWSERLESS_ENDPOINT"
+OPERATION_TIMEOUT_ENV = "BROWSERLESS_OPERATION_TIMEOUT_MS"
+CONNECT_TIMEOUT_ENV = "BROWSERLESS_CONNECT_TIMEOUT_MS"
+SESSION_TIMEOUT_ENV = "BROWSERLESS_SESSION_TIMEOUT_SECONDS"
+SERVER_SESSION_TIMEOUT_ENV = "BROWSERLESS_SERVER_SESSION_TIMEOUT_MS"
 
-# Mirrors the defaults accepted by browserless_bap.Browserless.connect in
-# browserless-bap 0.5.0 without importing the SDK in this module.
+# Approved initial limits. The server-side default stays within the Free
+# plan's maximum session duration and leaves cleanup margin.
 BAP_DEFAULT_TIMEOUT_MS = 30_000
+BAP_DEFAULT_CONNECT_TIMEOUT_MS = 15_000
+BAP_DEFAULT_SESSION_TIMEOUT_SECONDS = 60.0
+BAP_DEFAULT_SERVER_SESSION_TIMEOUT_MS = 80_000
+# SDK cleanup can wait 5s for page tasks plus 5s for WebSocket closure.
+BAP_MIN_CLEANUP_MARGIN_MS = 10_000
 BAP_DEFAULT_MAX_MESSAGE_SIZE = 256 * 1024**2
 
 _CREDENTIAL_NAMES = frozenset({"auth", "api_key", "apikey", "access_key", "accesskey"})
@@ -46,7 +56,7 @@ class BAPSDKOptions:
     """
 
     timeout: float = BAP_DEFAULT_TIMEOUT_MS
-    connect_timeout: float | None = None
+    connect_timeout: float | None = BAP_DEFAULT_CONNECT_TIMEOUT_MS
     max_message_size: int | None = BAP_DEFAULT_MAX_MESSAGE_SIZE
 
     def as_connect_kwargs(self) -> dict[str, float | int | None]:
@@ -65,6 +75,8 @@ class BrowserlessBAPConfig:
     api_token: str = field(repr=False)
     endpoint: str = field(repr=False)
     sdk_options: BAPSDKOptions = field(default_factory=BAPSDKOptions)
+    session_timeout_seconds: float = BAP_DEFAULT_SESSION_TIMEOUT_SECONDS
+    server_session_timeout_ms: int = BAP_DEFAULT_SERVER_SESSION_TIMEOUT_MS
 
     def connection_url(
         self,
@@ -117,9 +129,58 @@ def load_bap_config(env_file: Path | None = None) -> BrowserlessBAPConfig:
         raise BAPConfigurationError(
             "Browserless BAP configuration is incomplete: " + "; ".join(issues) + "."
         )
+
+    def timeout_value(key: str, default: float, *, integer: bool = False) -> float:
+        if key not in os.environ and key not in file_values:
+            return default
+        raw = os.environ[key] if key in os.environ else file_values.get(key)
+        try:
+            value = float((raw or "").strip())
+        except ValueError:
+            raise BAPConfigurationError(f"{key} must be a positive number.") from None
+        if (
+            not math.isfinite(value)
+            or value <= 0
+            or (integer and not value.is_integer())
+        ):
+            raise BAPConfigurationError(f"{key} must be a positive finite number.")
+        return value
+
+    operation_timeout_ms = timeout_value(
+        OPERATION_TIMEOUT_ENV, BAP_DEFAULT_TIMEOUT_MS
+    )
+    connect_timeout_ms = timeout_value(
+        CONNECT_TIMEOUT_ENV, BAP_DEFAULT_CONNECT_TIMEOUT_MS
+    )
+    session_timeout_seconds = timeout_value(
+        SESSION_TIMEOUT_ENV, BAP_DEFAULT_SESSION_TIMEOUT_SECONDS
+    )
+    server_session_timeout_ms = int(
+        timeout_value(
+            SERVER_SESSION_TIMEOUT_ENV,
+            BAP_DEFAULT_SERVER_SESSION_TIMEOUT_MS,
+            integer=True,
+        )
+    )
+
+    if (
+        server_session_timeout_ms
+        < session_timeout_seconds * 1_000 + BAP_MIN_CLEANUP_MARGIN_MS
+    ):
+        raise BAPConfigurationError(
+            f"{SERVER_SESSION_TIMEOUT_ENV} must exceed {SESSION_TIMEOUT_ENV} "
+            f"by at least {BAP_MIN_CLEANUP_MARGIN_MS} ms to leave cleanup time."
+        )
+
     return BrowserlessBAPConfig(
         api_token=values[API_TOKEN_ENV],
         endpoint=values[ENDPOINT_ENV],
+        sdk_options=BAPSDKOptions(
+            timeout=operation_timeout_ms,
+            connect_timeout=connect_timeout_ms,
+        ),
+        session_timeout_seconds=session_timeout_seconds,
+        server_session_timeout_ms=server_session_timeout_ms,
     )
 
 
