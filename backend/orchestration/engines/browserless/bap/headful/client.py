@@ -13,6 +13,7 @@ from browserless_bap import BAPError, Browserless, Page
 
 from ..config import BAPConfigurationError, BrowserlessBAPConfig, load_bap_config
 
+STEALTH_BQL_PATH = "/stealth/bql"
 SMOKE_URL = "https://example.com"
 
 
@@ -27,7 +28,7 @@ async def open_bap_page(config: BrowserlessBAPConfig) -> AsyncIterator[Page]:
     """
     browser = Browserless.connect(
         browser_ws_endpoint=config.connection_url(
-            config.browser_endpoint_path,
+            STEALTH_BQL_PATH,
             {"timeout": str(config.server_session_timeout_ms)},
         ),
         token=config.api_token,

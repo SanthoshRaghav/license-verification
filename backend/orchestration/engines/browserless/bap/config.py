@@ -13,7 +13,7 @@ from __future__ import annotations
 import math
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
@@ -24,18 +24,10 @@ DEFAULT_ENV_FILE = ORCHESTRATION_DIR / ".env"
 
 API_TOKEN_ENV = "BROWSERLESS_API_TOKEN"
 ENDPOINT_ENV = "BROWSERLESS_ENDPOINT"
-BROWSER_TYPE_ENV = "BROWSERLESS_BAP_BROWSER_TYPE"
 OPERATION_TIMEOUT_ENV = "BROWSERLESS_OPERATION_TIMEOUT_MS"
 CONNECT_TIMEOUT_ENV = "BROWSERLESS_CONNECT_TIMEOUT_MS"
 SESSION_TIMEOUT_ENV = "BROWSERLESS_SESSION_TIMEOUT_SECONDS"
 SERVER_SESSION_TIMEOUT_ENV = "BROWSERLESS_SERVER_SESSION_TIMEOUT_MS"
-
-DEFAULT_BROWSER_TYPE = "chromium"
-BROWSER_ENDPOINT_PATHS = {
-    "chromium": "/chromium/bql",
-    "chrome": "/chrome/bql",
-    "stealth": "/stealth/bql",
-}
 
 # Approved initial limits. The server-side default stays within the Free
 # plan's maximum session duration and leaves cleanup margin.
@@ -49,6 +41,14 @@ BAP_DEFAULT_MAX_MESSAGE_SIZE = 256 * 1024**2
 
 _CREDENTIAL_NAMES = frozenset({"auth", "api_key", "apikey", "access_key", "accesskey"})
 _CREDENTIAL_MARKERS = ("token", "secret", "password", "authorization", "credential")
+_TIMEOUT_OVERRIDE_KEYS = frozenset(
+    {
+        "connect_timeout_ms",
+        "operation_timeout_ms",
+        "session_timeout_seconds",
+        "server_session_timeout_ms",
+    }
+)
 
 
 class BAPConfigurationError(RuntimeError):
@@ -85,20 +85,44 @@ class BrowserlessBAPConfig:
     sdk_options: BAPSDKOptions = field(default_factory=BAPSDKOptions)
     session_timeout_seconds: float = BAP_DEFAULT_SESSION_TIMEOUT_SECONDS
     server_session_timeout_ms: int = BAP_DEFAULT_SERVER_SESSION_TIMEOUT_MS
-    browser_type: str = DEFAULT_BROWSER_TYPE
 
     def __post_init__(self) -> None:
-        if self.browser_type not in BROWSER_ENDPOINT_PATHS:
-            supported_types = ", ".join(BROWSER_ENDPOINT_PATHS)
+        for label, value in (
+            ("Operation timeout", self.sdk_options.timeout),
+            ("Session timeout", self.session_timeout_seconds),
+        ):
+            if (
+                not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value <= 0
+            ):
+                raise BAPConfigurationError(
+                    f"{label} must be a positive finite number."
+                )
+        connect_timeout = self.sdk_options.connect_timeout
+        if connect_timeout is not None and (
+            not isinstance(connect_timeout, (int, float))
+            or not math.isfinite(connect_timeout)
+            or connect_timeout <= 0
+        ):
             raise BAPConfigurationError(
-                f"Invalid browser type {self.browser_type!r}. "
-                f"Supported browser types: {supported_types}."
+                "Connection timeout must be a positive finite number."
             )
-
-    @property
-    def browser_endpoint_path(self) -> str:
-        """Return the BrowserQL endpoint path for the configured browser type."""
-        return BROWSER_ENDPOINT_PATHS[self.browser_type]
+        if (
+            not isinstance(self.server_session_timeout_ms, int)
+            or self.server_session_timeout_ms <= 0
+        ):
+            raise BAPConfigurationError(
+                "Server session timeout must be a positive integer."
+            )
+        if (
+            self.server_session_timeout_ms
+            < self.session_timeout_seconds * 1_000 + BAP_MIN_CLEANUP_MARGIN_MS
+        ):
+            raise BAPConfigurationError(
+                "Server session timeout must exceed the per-record session "
+                f"timeout by at least {BAP_MIN_CLEANUP_MARGIN_MS} ms."
+            )
 
     def connection_url(
         self,
@@ -107,6 +131,43 @@ class BrowserlessBAPConfig:
     ) -> str:
         """Build an unauthenticated connection URL for an explicit endpoint path."""
         return build_connection_url(self.endpoint, endpoint_path, query_parameters)
+
+
+def resolve_bap_config(
+    base: BrowserlessBAPConfig,
+    overrides: Mapping[str, object],
+) -> BrowserlessBAPConfig:
+    """Apply optional website-specific overrides to a global BAP config."""
+    unsupported = set(overrides) - _TIMEOUT_OVERRIDE_KEYS
+    if unsupported:
+        raise BAPConfigurationError(
+            "Unsupported BAP override keys: "
+            f"{', '.join(sorted(map(str, unsupported)))}. "
+            f"Supported keys: {', '.join(sorted(_TIMEOUT_OVERRIDE_KEYS))}."
+        )
+    for key, value in overrides.items():
+        if value is None:
+            raise BAPConfigurationError(f"{key} must not be None.")
+        if isinstance(value, bool):
+            raise BAPConfigurationError(f"{key} must not be a boolean.")
+
+    sdk_options = replace(
+        base.sdk_options,
+        timeout=overrides.get("operation_timeout_ms", base.sdk_options.timeout),
+        connect_timeout=overrides.get(
+            "connect_timeout_ms", base.sdk_options.connect_timeout
+        ),
+    )
+    return replace(
+        base,
+        sdk_options=sdk_options,
+        session_timeout_seconds=overrides.get(
+            "session_timeout_seconds", base.session_timeout_seconds
+        ),
+        server_session_timeout_ms=overrides.get(
+            "server_session_timeout_ms", base.server_session_timeout_ms
+        ),
+    )
 
 
 def load_bap_config(env_file: Path | None = None) -> BrowserlessBAPConfig:
@@ -152,20 +213,6 @@ def load_bap_config(env_file: Path | None = None) -> BrowserlessBAPConfig:
             "Browserless BAP configuration is incomplete: " + "; ".join(issues) + "."
         )
 
-    browser_type_present = (
-        BROWSER_TYPE_ENV in os.environ or BROWSER_TYPE_ENV in file_values
-    )
-    raw_browser_type = (
-        os.environ[BROWSER_TYPE_ENV]
-        if BROWSER_TYPE_ENV in os.environ
-        else file_values.get(BROWSER_TYPE_ENV)
-    )
-    browser_type = (
-        (raw_browser_type or "").strip()
-        if browser_type_present
-        else DEFAULT_BROWSER_TYPE
-    )
-
     def timeout_value(key: str, default: float, *, integer: bool = False) -> float:
         if key not in os.environ and key not in file_values:
             return default
@@ -199,15 +246,6 @@ def load_bap_config(env_file: Path | None = None) -> BrowserlessBAPConfig:
         )
     )
 
-    if (
-        server_session_timeout_ms
-        < session_timeout_seconds * 1_000 + BAP_MIN_CLEANUP_MARGIN_MS
-    ):
-        raise BAPConfigurationError(
-            f"{SERVER_SESSION_TIMEOUT_ENV} must exceed {SESSION_TIMEOUT_ENV} "
-            f"by at least {BAP_MIN_CLEANUP_MARGIN_MS} ms to leave cleanup time."
-        )
-
     return BrowserlessBAPConfig(
         api_token=values[API_TOKEN_ENV],
         endpoint=values[ENDPOINT_ENV],
@@ -217,7 +255,6 @@ def load_bap_config(env_file: Path | None = None) -> BrowserlessBAPConfig:
         ),
         session_timeout_seconds=session_timeout_seconds,
         server_session_timeout_ms=server_session_timeout_ms,
-        browser_type=browser_type,
     )
 
 
