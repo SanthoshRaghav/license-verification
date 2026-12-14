@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ...contract import WebsiteConfig
+from .engine_settings.bap.headful import TEXAS_BAP_HEADFUL_OVERRIDES
 from .engine_settings.pydoll.headful import TEXAS_PYDOLL_HEADFUL_SETTINGS
 from .extractor import extract_texas_source_fields
 from .validator import texas_search_criteria, validate_texas_record
@@ -19,8 +20,13 @@ WEBSITE = WebsiteConfig(
     path=WEBSITE_PATH,
     approved_url=WEBSITE_URL,
     preferred_engine="pydoll",
+    # BAP settings are retained for future integration, but BAP is not yet a
+    # registered or validated compatible engine.
     compatible_engines=frozenset({"pydoll"}),
-    engine_settings={"pydoll": TEXAS_PYDOLL_HEADFUL_SETTINGS},
+    engine_settings={
+        "pydoll": TEXAS_PYDOLL_HEADFUL_SETTINGS,
+        "bap": TEXAS_BAP_HEADFUL_OVERRIDES,
+    },
     workflow=run_workflow,
     extractor=extract_texas_source_fields,
     comparison_fields=frozenset(
